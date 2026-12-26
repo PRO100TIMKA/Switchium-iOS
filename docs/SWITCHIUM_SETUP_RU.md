@@ -1,47 +1,62 @@
 # Switchium-iOS — установка на iPhone 17 Pro Max, личный сертификат, JIT и прошивка
 
-`Switchium-iOS` — форк [Quancore21/Meliora](https://github.com/Quancore21/Meliora) (на базе `MeloVertex` → `MeloNX` → `Ryujinx`, лицензия **AGPL-3.0**, см. [LICENSE.txt](../LICENSE.txt) и [NOTICE.md](../NOTICE.md)), собранный под **iPhone 17 Pro Max (iOS 26+ TXM JIT)** с включённой поддержкой **120 Hz ProMotion** (`CADisableMinimumFrameDurationOnPhone`) и системного открытия файлов `.nsp` / `.xci` / `.nro` (`CFBundleDocumentTypes`).
+`Switchium-iOS` — форк [Quancore21/Meliora](https://github.com/Quancore21/Meliora) (на базе `MeloVertex` → `MeloNX` → `Ryujinx`, лицензия **AGPL-3.0**, см. [LICENSE.txt](../LICENSE.txt) и [NOTICE.md](../NOTICE.md)), адаптированный под **iPhone 17 Pro Max (iOS 26+ TXM JIT, 120 Hz ProMotion)**.
 
-## Почему выбрано ядро Meliora (MeloNX/Ryujinx)
+## Что добавлено в форке `Switchium-iOS`
 
-Аудит локальных наработок показал:
+- **Безопасный импорт архивов (`SafeZIPInspector`)**: предпроверка Central Directory (ZIP + ZIP64), защита от path traversal (`../`), zip-бомб (>100×) и нехватки свободного места до распаковки прошивки; автоматическое исключение локальных папок (`system/`, `bis/`, `roms/`, `mods/`, `games/`) из **iCloud Backup** (`isExcludedFromBackupKey = true`).
+- **Анализ конфликтов модов (`ModConflictAnalyzer`)**: индексация LayeredFS (`romfs/` + `exefs/`) в менеджере модов с выводом конфликтующих путей и побеждающего мода.
+- **Честная диагностика и экспорт логов (`SwitchiumDiagnosticsSheet` + `SwitchiumLogSanitizer`)**: live-проверка JIT, `CS_DEBUGGED`, TXM (`brk #0x69`), `get-task-allow`, `increased-memory-limit`, `extended-virtual-addressing`, Jetsam-памяти, `Memory Governor`, копирование StikDebug JS-скрипта и экспорт логов с автоматической очисткой от ключей, токенов и локальных путей.
+- **Прозрачная проверка сертификата в `SetupView`**: вместо старого баннера показывается фактический статус прав подписи и разница между личным Development-сертификатом (`get-task-allow`) и Distribution-сертификатом.
+- **Полная русская и английская локализация (`Localizable.xcstrings`)**, выбор темы оформления (**System / Light / Dark / OLED Dark** с контрастом WCAG AA ≥ 4.5:1), безопасная обработка Liquid Glass на iOS 26+ и `AVAudioSession` (`.playback` + восстановление после прерываний).
+- **Бэкпорт `ContentManager` (`TryAdd`)** из актуального `Ryubing` для предотвращения падений на пакетах прошивки с дублирующимися записями `TitleId`.
+- **`Info.plist`**: `CADisableMinimumFrameDurationOnPhone = true` (120 Hz ProMotion), `UIFileSharingEnabled = true`, `LSSupportsOpeningDocumentsInPlace = true`, `CFBundleDocumentTypes` для `.nsp`, `.xci`, `.nro`.
 
-| Источник | Что было внутри | Решение |
+## Сводка аудита локальных наработок и ориентиров
+
+| Источник | Что внутри | Решение |
 | --- | --- | --- |
-| `свич/Core` | Учебный C++23 A64-интерпретатор (~21 класс опкодов, без FP/NEON/Vulkan/Horizon HLE, только 3 тестовых 12 КБ `.nro`) | Не подходит для коммерческих игр; заменён на реальное ядро `.NET NativeAOT` + `ARMeilleure` JIT + `MoltenVK` |
-| `свич/Launcher` | Дубль `Runtime/` (разошедшийся по `Content.hpp`), мета-проверка ZIP без установки прошивки, нет `.entitlements`, нет `UIFileSharingEnabled` | Учтены требования к импорту/безопасности; в форке уже есть рабочий установщик прошивки, `UIFileSharingEnabled` и `ldid`-проверка entitlements |
-| `scratch/SwitchiumLauncher` | Чистая Swift 6 оболочка с RU/EN-локами и `SafeZIPInspector`, но без эмуляционного ядра (только «Открыть в…») | Использовано как ориентир по UX, документам и требованиям безопасности; добавлены `CADisableMinimumFrameDurationOnPhone`, `CFBundleDocumentTypes` (`.nsp`/`.xci`/`.nro`) и CI-защита от утечек ключей |
-| **Meliora v0.0.8** *(выбранная база)* | Реальное ядро MeloNX/Ryujinx, проверенное на iPhone 17 (60 FPS в Super Mario Odyssey), фикс краша TXM JIT `0x7000000000`, фикс клавиатуры для прошивок 20.0.0+, готовый CI `macos-26` / Xcode 26 | **Взято за основу форка `PRO100TIMKA/Switchium-iOS`** |
+| `свич/Core` (Дерево A) | Учебный C++23 A64-интерпретатор (~21 класс опкодов, без FP/NEON/Vulkan/Horizon HLE, только 3 тестовых 12 КБ `.nro`) | Не подходит для коммерческих игр; заменено боевым ядром `.NET 8 NativeAOT` + `ARMeilleure` JIT + `MoltenVK` |
+| `свич/Launcher` (Дерево B) | Дубль `Runtime/`, базовое чтение central directory без ZIP64 и установки прошивки, нет `.entitlements` и `UIFileSharingEnabled` | Требования безопасности импорта и чистого `.ipa` реализованы в `Switchium-iOS` |
+| `scratch/SwitchiumLauncher` (Дерево C) | Чистая SwiftUI-архитектура: `SafeZIPInspector`, `ModConflictAnalyzer`, 256 RU+EN ключей, Light/Dark/OLED (WCAG AA), но без ядра эмулятора | Ключевые модули (`SafeZIPInspector`, `ModConflictAnalyzer`), RU+EN словарь, OLED-тема и UX диагностики портированы в `Switchium-iOS` |
+| **Meliora `v0.0.8`** *(основа)* | Ядро MeloNX/Ryujinx, 60 FPS в Super Mario Odyssey на iPhone 17, фикс TXM JIT `0x7000000000`, патч клавиатуры `0x5A` для FW `20.0.0+`, Memory/Adaptive Governor | Взято за основу `PRO100TIMKA/Switchium-iOS` (`AGPL-3.0`) |
+| **Eden / `eden-ios`** *(R&D-ориентир)* | Официального iOS-порта Eden нет; сторонний `kiddreads/eden-ios` пока собирает только C++ ядро в CI без подтверждённого запуска игр | Использованы UX-идеи (карточки диагностики, конфликты модов, RU/EN), без замены рабочего ядра Meliora |
+
+## Совместимость `LibHac 0.19.0` и `Firmware 23.5.0` (фактический аудит)
+
+Аудит исходников **`LibHac 0.19.0`** (`cd4004af`) против актуального **`Ryubing/LibHac`** (`0.21.0-alpha.133`) и таблицы `KB_FIRMWARE_VERSION` в **`Lockpick_RCM v2.0.1`** показал:
+- В `LibHac 0.19.0` размер таблицы ключей **`KeySet.KeyRevisionCount = 0x20`** (32 слота: `master_key_00`..`master_key_1f`, `key_area_key_*_00..1f`, `titlekek_00..1f`). Ревизия прошивки `23.0.0` соответствует индексу `22` (`0x16`), что помещается в 32 слота **при условии**, что ваш локальный `prod.keys` явно содержит все `master_key_00..16` (т.к. встроенная таблица обратного вывода `MasterKeyVectorsProd` в `0.19.0` покрывает только `0x00..0x10`).
+- Замена `LibHac 0.19.0` на `Ryujinx.LibHac 0.21.0-alpha` не выполнялась, так как она ломает API `Ryujinx.HLE` и требует сторонний NuGet-фид + нативную обёртку `ZstdSharp.Zbic`. Вместо этого в `ContentManager.cs` безопасно бэкпортирован `TryAdd` из `Ryubing`.
+- **Честный статус `Firmware 23.5.0`:** на реальном устройстве **не проверена**. Поскольку HLE-сервисы Meliora основаны на ветке Ryujinx с патчем клавиатуры `20.0.0+`, прошивка `23.5.0` может не пройти `VerifyFirmwarePackage` или потребовать новые Horizon-сервисы. При ошибках включите в настройках **«Игнорировать отсутствующие сервисы HOS»** либо используйте проверенную пару **`Firmware 19.0.1 / 20.x + prod.keys`**.
 
 ## Какой `.ipa` выбрать для личного сертификата
 
 GitHub Actions (`.github/workflows/ios.yml`) собирает два **чистых (unsigned)** файла без ключей, прошивки и игр:
 
-1. **`Switchium-<ver>-extended-va.ipa`** *(рекомендуется, если ваш личный сертификат / provisioning profile включает `extended-virtual-addressing`)* — содержит:
+1. **`Switchium-<ver>-extended-va.ipa`** *(рекомендуется, если ваш личный сертификат / provisioning profile поддерживает `extended-virtual-addressing`)*:
    - `get-task-allow`
    - `com.apple.developer.kernel.increased-memory-limit`
    - `com.apple.developer.kernel.extended-virtual-addressing`
-2. **`Switchium-<ver>.ipa`** *(универсальный вариант)* — содержит:
+2. **`Switchium-<ver>.ipa`** *(универсальный вариант)*:
    - `get-task-allow`
    - `com.apple.developer.kernel.increased-memory-limit`
 
-> **Важно при подписи (Feather / Sideloadly / PlumeImpactor / AltStore / SideStore):** убедитесь, что инструмент подписи **сохраняет** entitlements `get-task-allow` и `increased-memory-limit` (а для `-extended-va.ipa` — ещё и `extended-virtual-addressing`). Если ваш личный сертификат является distribution-сертификатом **без** `get-task-allow`, StikDebug не сможет подключить JIT (в `SetupView.swift` апстрим отдельно предупреждает о проблемах сертификатов без нужных прав).
+> **Критично при подписи (Feather / PlumeImpactor / Sideloadly / SideStore / AltStore / Xcode):**
+> - Используйте **личный Development-сертификат**, сохраняющий `get-task-allow` и `increased-memory-limit` (а для `-extended-va.ipa` — и `extended-virtual-addressing`).
+> - Distribution-сертификаты **без `get-task-allow`** не позволяют **StikDebug** подключиться к процессу для активации JIT.
+> - После запуска откройте **Настройки → JIT, права подписи и диагностика**, чтобы сразу проверить фактические entitlements на устройстве.
 
-## Установка и включение JIT (iPhone 17 Pro Max, iOS 26+)
+## Установка, JIT и локальный импорт (iPhone 17 Pro Max, iOS 26+)
 
-1. Скачайте артефакт `switchium-ios-ipa` из последнего успешного запуска **Actions → Build Switchium iOS IPA** (проверьте SHA-256 по `SHA256SUMS.txt`).
-2. Подпишите и установите `.ipa` через **Feather** / **PlumeImpactor** / **Sideloadly** / **SideStore** / **AltStore**.
-3. Установите **StikDebug** и **LocalDevVPN**, разово создайте файл сопряжения `.mobiledevicepairing` через `idevice_pair` или `iLoader`.
-4. Перед запуском игры включите **LocalDevVPN**, откройте **StikDebug** и активируйте JIT для **Switchium** (поддержка TXM iOS 26 / `BreakpointJIT.framework` уже встроена).
+1. Скачайте артефакт `switchium-ios-ipa` из последнего зелёного прогона **Actions → Build Switchium iOS IPA** (или из **Releases**) и сверьте SHA-256 по `SHA256SUMS.txt`.
+2. Подпишите и установите выбранный `.ipa` через **Feather / PlumeImpactor / Sideloadly / SideStore / AltStore / Xcode**, не вырезая entitlements.
+3. Включите **Режим разработчика** в Настройках iOS → Конфиденциальность и безопасность.
+4. Установите **LocalDevVPN** и **StikDebug**, однократно создайте файл сопряжения `.mobiledevicepairing` через `idevice_pair` или `iLoader`.
+5. Перед запуском игры включите **LocalDevVPN**, активируйте JIT для **Switchium** через **StikDebug** (на iPhone 17 Pro Max с TXM StikDebug использует встроенный обработчик JIT26 + `BreakpointJIT.framework`).
+6. Перенесите свои локальные файлы `prod.keys` (извлечённый из архива) и `Firmware.zip` на iPhone в приложение **«Файлы» → На iPhone → Switchium** и импортируйте их на экране **Setup** (файлы проверяются `SafeZIPInspector` и не копируются в iCloud Backup).
 
-## Локальный импорт прошивки и ключей (СТРОГО на устройстве)
+## Лицензия и благодарности
 
-- **В репозиторий, GitHub Actions и внутрь `.ipa` никогда не добавляются `prod.keys`, `title.keys`, прошивка и игры.**
-- Перенесите свои файлы (`prod.keys` и `Firmware.zip`, снятые с вашей собственной консоли) на iPhone в приложение «Файлы» (доступна папка Switchium благодаря `UIFileSharingEnabled = true`) и импортируйте их на экране первичной настройки (**Setup**) или в настройках.
-- **Важно по Firmware `23.5.0`:** сборка использует пакет **`LibHac 0.19.0`** (плюс патч клавиатуры для прошивок `20.0.0+`). Перед использованием самых новых версий (`23.5.0` и новее) проверьте, совпадают ли ключи (`prod.keys`) с версией прошивки и не сообщает ли `LibHac` о неизвестной ревизии ключей (`key generation`). При ошибке чтения новых ревизий ключей используйте более раннюю стабильную пару `Firmware + prod.keys`, совместимую с вашей версией `LibHac`/MeloNX.
-
-## Авторы и лицензия
-
-- Оригинальный проект: [Quancore21/Meliora](https://github.com/Quancore21/Meliora) (**AGPL-3.0**)
+- Базовый проект: [Quancore21/Meliora](https://github.com/Quancore21/Meliora) (**AGPL-3.0**)
 - Вышестоящие проекты: `MeloVertex` → `MeloNX` → `Ryujinx`
-- Все изменения форка `Switchium-iOS` распространяются на условиях **AGPL-3.0**.
+- Все модификации `Switchium-iOS` распространяются на условиях **GNU AGPL-3.0** ([LICENSE.txt](../LICENSE.txt), [NOTICE.md](../NOTICE.md)).

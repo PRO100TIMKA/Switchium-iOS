@@ -2,7 +2,7 @@ name: Build Switchium iOS IPA
 
 # Builds UNSIGNED Switchium IPAs (based on Meliora / MeloVertex / MeloNX / Ryujinx, AGPL-3.0)
 # on a GitHub macOS runner so you can sign them with your own personal certificate
-# (Feather, Sideloadly, PlumeImpactor, AltStore, SideStore, TrollStore).
+# (Feather, Sideloadly, PlumeImpactor, AltStore, SideStore, TrollStore, Xcode).
 # Two variants are produced:
 #   Switchium-<ver>.ipa              get-task-allow + increased-memory-limit
 #   Switchium-<ver>-extended-va.ipa  + extended-virtual-addressing (personal/paid cert or TrollStore)
@@ -56,7 +56,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Guard - no keys, firmware, ROMs, or signing secrets in repository
+      - name: Guard - no keys, firmware, ROMs, signing secrets, or host user paths in repository
         run: |
           set -euo pipefail
           BAD="$(find . -path './.git' -prune -o -type f \( \
@@ -70,7 +70,13 @@ jobs:
             echo "$BAD"
             exit 1
           fi
-          echo "Repository content guard passed (zero keys/firmware/ROMs/certs)."
+          LEAK_PATHS="$(git grep -n -I -i 'C:\\Users\\' -- src/ distribution/ || true)"
+          if [ -n "$LEAK_PATHS" ]; then
+            echo "::error::Hardcoded Windows host user path found in source:"
+            echo "$LEAK_PATHS"
+            exit 1
+          fi
+          echo "Repository content guard passed (zero keys/firmware/ROMs/certs/host paths)."
 
       - name: Guard - prebuilt libraries are real binaries
         run: |
@@ -105,6 +111,25 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           dotnet --info | head -n 20
+
+      - name: Run Swift safety & sanitizer unit tests
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          swiftc -O \
+            src/MeloNX/MeloNX/App/Core/Switchium/SafeZIPInspector.swift \
+            src/MeloNX/MeloNX/App/Core/Switchium/ModConflictAnalyzer.swift \
+            src/MeloNX/MeloNX/App/Core/Switchium/SwitchiumLogSanitizer.swift \
+            tests/switchium-swift-tests/run_swift_tests.swift \
+            -o build/switchium-swift-tests
+          ./build/switchium-swift-tests
+
+      - name: Run .NET HLE unit tests (SoftwareKeyboard)
+        run: |
+          set -euo pipefail
+          dotnet test src/Ryujinx.Tests/Ryujinx.Tests.csproj -c Release \
+            --filter "FullyQualifiedName~SoftwareKeyboardTests" \
+            --logger "console;verbosity=normal"
 
       - name: Install ldid (embeds entitlements into the unsigned build)
         run: brew install ldid
@@ -221,6 +246,14 @@ jobs:
             echo "Display name: $(plutil -extract CFBundleDisplayName raw -o - "$app/Info.plist" 2>/dev/null || echo '(none)')"
             echo "Version: $(plutil -extract CFBundleShortVersionString raw -o - "$app/Info.plist") ($(plutil -extract CFBundleVersion raw -o - "$app/Info.plist"))"
             echo "ProMotion 120Hz: $(plutil -extract CADisableMinimumFrameDurationOnPhone raw -o - "$app/Info.plist" 2>/dev/null || echo 'missing')"
+            echo "UIFileSharingEnabled: $(plutil -extract UIFileSharingEnabled raw -o - "$app/Info.plist" 2>/dev/null || echo 'missing')"
+            echo "LSSupportsOpeningDocumentsInPlace: $(plutil -extract LSSupportsOpeningDocumentsInPlace raw -o - "$app/Info.plist" 2>/dev/null || echo 'missing')"
+            plutil -convert xml1 -o - "$app/Info.plist" | grep -q 'com.nintendo.switch-package' \
+              || { echo "::error::Missing .nsp CFBundleDocumentTypes"; exit 1; }
+            plutil -convert xml1 -o - "$app/Info.plist" | grep -q 'com.nintendo.switch-cartridge' \
+              || { echo "::error::Missing .xci CFBundleDocumentTypes"; exit 1; }
+            plutil -convert xml1 -o - "$app/Info.plist" | grep -q 'org.switchium.nintendo-switch.nro' \
+              || { echo "::error::Missing .nro CFBundleDocumentTypes"; exit 1; }
 
             # Confirm zero leaked keys/firmware/ROMs inside IPA
             LEAK="$(find "$app" -type f \( -iname '*.keys' -o -iname '*.nca' -o -iname '*.nsp' -o -iname '*.nsz' -o -iname '*.xci' \) -print)"
@@ -240,7 +273,7 @@ jobs:
             case "$ipa" in
               *-extended-va.ipa) echo "$ents" | grep -q 'extended-virtual-addressing' || { echo "::error::extended-va missing"; exit 1; } ;;
             esac
-            echo "Entitlements & clean-bundle check OK"
+            echo "Entitlements, Info.plist, arm64 & clean-bundle check OK"
             echo "::endgroup::"
             rm -rf "$d"
           done
@@ -258,7 +291,7 @@ jobs:
                 echo "| \`$(basename "$f")\` | $(du -h "$f" | cut -f1) | \`$(shasum -a 256 "$f" | cut -d' ' -f1)\` |"
               done
               echo
-              echo "Sign with your personal certificate (Feather / Sideloadly / PlumeImpactor / AltStore / SideStore)."
+              echo "Sign with your personal certificate (Feather / Sideloadly / PlumeImpactor / AltStore / SideStore / Xcode)."
               echo "Preserve entitlements: \`get-task-allow\`, \`increased-memory-limit\`, and \`extended-virtual-addressing\` (for \`-extended-va.ipa\`)."
             else
               echo "No IPA was produced. Download the \`build-logs\` artifact for details."
