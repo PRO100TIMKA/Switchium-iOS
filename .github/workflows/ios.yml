@@ -70,7 +70,7 @@ jobs:
             echo "$BAD"
             exit 1
           fi
-          LEAK_PATHS="$(git grep -n -I -i 'C:\\Users\\' -- src/ distribution/ || true)"
+          LEAK_PATHS="$(git grep -n -I -i 'C:\\Users\\' -- src/MeloNX/ distribution/ docs/ || true)"
           if [ -n "$LEAK_PATHS" ]; then
             echo "::error::Hardcoded Windows host user path found in source:"
             echo "$LEAK_PATHS"
