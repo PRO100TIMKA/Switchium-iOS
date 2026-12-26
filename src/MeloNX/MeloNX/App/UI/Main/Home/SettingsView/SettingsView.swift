@@ -32,6 +32,12 @@ struct SettingsViewNew: View {
     @State private var showControllerInfo = false
     @State private var showAppIconSwitcher = false
     @State private var showBackgroundMusicSelector = false
+    @State private var showDiagnostics = false
+    @AppStorage(SwitchiumTheme.storageKey) private var appearanceRaw: String = SwitchiumAppearanceMode.system.rawValue
+
+    private var appearanceMode: SwitchiumAppearanceMode {
+        SwitchiumAppearanceMode(rawValue: appearanceRaw) ?? .system
+    }
     @State private var isShowingGameController = false
     @State private var searchText = ""
     @State private var selectedView = "Data Management"
@@ -172,6 +178,9 @@ struct SettingsViewNew: View {
                 showSidebar: $sidebar
             )
             .onAppear(perform: loadSettings)
+            .sheet(isPresented: $showDiagnostics) {
+                SwitchiumDiagnosticsSheet()
+            }
         }
     }
     
@@ -233,7 +242,7 @@ struct SettingsViewNew: View {
     var iOSSettings: some View {
         iOSNav {
             ZStack {
-                Color(UIColor.systemBackground)
+                SwitchiumTheme.pageBackground(colorScheme: colorScheme, mode: appearanceMode)
                     .ignoresSafeArea()
                 
                 VStack(spacing: 0) {
@@ -259,6 +268,9 @@ struct SettingsViewNew: View {
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.large)
             .onAppear(perform: loadSettings)
+            .sheet(isPresented: $showDiagnostics) {
+                SwitchiumDiagnosticsSheet()
+            }
         }
     }
     
@@ -414,6 +426,24 @@ struct SettingsViewNew: View {
             } else {
                 VStack(spacing: 16) { deviceInfoCards }
             }
+
+            Button {
+                showDiagnostics = true
+            } label: {
+                HStack {
+                    Image(systemName: "stethoscope")
+                        .foregroundColor(SwitchiumTheme.accent(for: colorScheme))
+                    Text("JIT, Entitlements & Diagnostics")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundColor(SwitchiumTheme.accent(for: colorScheme))
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+                }
+                .padding(.top, 4)
+            }
+            .buttonStyle(.plain)
         }
         .padding()
         .liquidGlass(cornerRadius: 16) {
@@ -879,6 +909,19 @@ struct SettingsViewNew: View {
                 Divider()
                 
                 Button {
+                    showDiagnostics = true
+                } label: {
+                    HStack {
+                        Image(systemName: "stethoscope")
+                            .foregroundColor(SwitchiumTheme.accent(for: colorScheme))
+                        Text("JIT, Entitlements & Diagnostics")
+                            .foregroundColor(SwitchiumTheme.accent(for: colorScheme))
+                        Spacer()
+                    }
+                    .padding(8)
+                }
+                Divider()
+                Button {
                     inSetup = true
                 } label: {
                     HStack {
@@ -1067,6 +1110,23 @@ struct SettingsViewNew: View {
                 SettingsToggle(isOn: nativeSettingsManager.disableTouch.projectedValue, icon: "rectangle.and.hand.point.up.left.filled", label: "Disable Touch", infoMessage: "Disables the touch screen (Not Virtual Controller)")
                 Divider()
                 
+                VStack(alignment: .leading, spacing: 10) {
+                    labelWithIcon("Appearance Theme", iconName: "circle.lefthalf.filled")
+                        .font(.headline)
+
+                    Picker(selection: $appearanceRaw) {
+                        ForEach(SwitchiumAppearanceMode.allCases) { theme in
+                            Text(theme.localizedTitle).tag(theme.rawValue)
+                        }
+                    } label: {
+                        EmptyView()
+                    }
+                    .pickerStyle(.segmented)
+                }
+                .padding(.vertical, 4)
+
+                Divider()
+
                 if #available(iOS 19, *) {
                     SettingsToggle(isOn: nativeSettingsManager.disableLiquidGlass.projectedValue, icon: "rectangle.slash", label: "Disable Liquid Glass", infoMessage: "Disables Liquid Glass in the settings menu and in the Library View.")
                     Divider()

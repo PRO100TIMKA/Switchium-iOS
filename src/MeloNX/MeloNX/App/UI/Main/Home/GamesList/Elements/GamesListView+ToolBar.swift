@@ -73,10 +73,16 @@ extension GamesListView {
                     UIApplication.shared.open(URL(string: sharedurl)!, options: [:])
                 }
             } label: {
-                Label("Show Meliora Folder", systemImage: "folder")
+                Label("Show Switchium Folder", systemImage: "folder")
             }
             
             Divider()
+            
+            Button {
+                self.activeSheet = .diagnostics
+            } label: {
+                Label("JIT & Diagnostics", systemImage: "stethoscope")
+            }
             
             Button {
                 self.activeSheet = .account

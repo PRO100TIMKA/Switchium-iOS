@@ -141,10 +141,10 @@ struct ContentView: View {
             .alert(isPresented: shouldShowEntitlementBinding) {
                 Alert(
                     title: Text("Entitlement"),
-                    message: Text(LocalizedStringKey("Meliora **REQUIRES** the Increased Memory Limit entitlement, Please follow the instructions on how to Install Meliora and Enable the Entitlement.")),
+                    message: Text(LocalizedStringKey("Switchium **REQUIRES** the Increased Memory Limit entitlement. Please re-sign with your personal certificate preserving increased-memory-limit and get-task-allow.")),
                     primaryButton: .default(Text("Instructions")) {
                         UIApplication.shared.open(
-                            URL(string: "https://github.com/Quancore21/Meliora#how-to-install")!,
+                            URL(string: "https://github.com/PRO100TIMKA/Switchium-iOS/blob/main/docs/SWITCHIUM_SETUP_RU.md")!,
                             options: [:],
                             completionHandler: nil
                         )

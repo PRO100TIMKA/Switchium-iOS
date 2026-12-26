@@ -27,6 +27,11 @@ struct MeloNXApp: View {
     @AppStorage("firstBoot") var firstBoot: Bool = false
     @State var viewShown = false
     @State var showedSetup = false
+    @AppStorage(SwitchiumTheme.storageKey) private var appearanceRaw: String = SwitchiumAppearanceMode.system.rawValue
+
+    private var appearanceMode: SwitchiumAppearanceMode {
+        SwitchiumAppearanceMode(rawValue: appearanceRaw) ?? .system
+    }
 
     
     let environment: [EnvironmentVariable] = [
@@ -94,6 +99,7 @@ struct MeloNXApp: View {
                     }
             }
         }
+        .preferredColorScheme(appearanceMode.preferredColorScheme)
     }
     
     func setupEnvironment() {

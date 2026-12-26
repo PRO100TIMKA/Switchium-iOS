@@ -18,6 +18,7 @@ enum ActiveSheet: Identifiable, Equatable{
     case update(game: Game)
     case mods(game: Game)
     case account
+    case diagnostics
 
     var id: String {
         switch self {
@@ -30,6 +31,8 @@ enum ActiveSheet: Identifiable, Equatable{
             return "\(type(of: self))-\(game.id)"
         case .account:
             return "account"
+        case .diagnostics:
+            return "diagnostics"
         }
     }
 }
@@ -173,7 +176,7 @@ struct GamesListView: View {
             .onAppear() {
                 scrollTo = gameHandler.currentGame
             }
-            .navigationTitle("Meliora Library")
+            .navigationTitle("Switchium Library")
             .toolbar {
                 toolbarHandler()
             }
@@ -195,6 +198,8 @@ struct GamesListView: View {
                     ModsManagerSheet(game: game)
                 case .account:
                     AccountManagerView()
+                case .diagnostics:
+                    SwitchiumDiagnosticsSheet()
                 }
             }
         }
@@ -204,7 +209,7 @@ struct GamesListView: View {
                 showDisclaimer = false
             }
         } message: {
-            Text("Meliora is an independent, unofficial fork and is NOT affiliated with the MeloNX team. If you run into any issues, do not use MeloNX support channels: report them on the Meliora GitHub page instead.\n\nIf you're having problems, first check the README.md there.")
+            Text("Switchium-iOS is an independent fork based on Meliora (MeloVertex / MeloNX / Ryujinx, AGPL-3.0) and is NOT affiliated with the MeloNX team. Report issues on the Switchium-iOS repository.")
         }
         .alert("Could not delete the game", isPresented: Binding(
             get: { deleteError != nil },
