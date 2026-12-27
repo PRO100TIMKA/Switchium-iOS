@@ -29,6 +29,7 @@ struct iOSNav<Content: View>: View {
 class Ryujinx : ObservableObject {
     // Models
     @Published var isRunning = false
+    @Published var isManuallyPaused = false
     @Published var showLoading = true
     @Published var jitenabled = false
     @Published var isPortrait = false
@@ -135,7 +136,10 @@ class Ryujinx : ObservableObject {
         
         self.config = config
         
+        self.isManuallyPaused = false
         self.isRunning = true
+        AppDelegate.activateAudioSessionForForegroundPlayback()
+        RyujinxBridge.setAudioPaused(false)
         
         // Build command-line arguments on the caller (MainActor) thread before entering
         // the detached emulation runner so UIKit window/screen bounds are never read off-main.
@@ -168,6 +172,15 @@ class Ryujinx : ObservableObject {
                 Task { @MainActor in
                     UIApplication.shared.isIdleTimerDisabled = false
                     self.isRunning = false
+                    self.isManuallyPaused = false
+                    RyujinxBridge.setAudioPaused(true)
+                    let launcherMusicEnabled = NativeSettingsManager.shared.setting(
+                        forKey: MusicSelectorView.launcherMusicEnabledKey,
+                        default: SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled
+                    ).value
+                    if !launcherMusicEnabled || AppDelegate.currentLifecycleState() != .active {
+                        AppDelegate.deactivateAudioSessionNotifyingOthers()
+                    }
                     self.emulationUIView?.resetTouchTracking()
                     self.emulationUIView = nil
                     self.metalLayer = nil
@@ -338,6 +351,8 @@ class Ryujinx : ObservableObject {
         // This can be reached both from the UI (exit button) and from the native
         // exit-emulation callback, so it must be safe to call more than once.
         isRunning = false
+        isManuallyPaused = false
+        RyujinxBridge.setAudioPaused(true)
         
         MelioraGovernor.shared.stop()
         

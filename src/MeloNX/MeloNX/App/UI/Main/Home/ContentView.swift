@@ -77,7 +77,13 @@ struct ContentView: View {
             }
             .onAppear {
                 controllerManager.initAll()
-                MusicSelectorView.playMusic()
+                let launcherMusicEnabled = nativeSettings.setting(
+                    forKey: MusicSelectorView.launcherMusicEnabledKey,
+                    default: SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled
+                ).value
+                if launcherMusicEnabled {
+                    MusicSelectorView.playMusic()
+                }
 
                 Task { @MainActor in
                     try? await Task.sleep(nanoseconds: 500_000_000)

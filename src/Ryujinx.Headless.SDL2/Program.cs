@@ -78,6 +78,7 @@ namespace Ryujinx.Headless.SDL2
         private static InputManager _inputManager;
         private static Switch _emulationContext;
         private static WindowBase _window;
+        private static SDL2HardwareDeviceDriver _audioDriver;
         private static WindowsMultimediaTimerResolution _windowsMultimediaTimerResolution;
         private static List<InputConfig> _inputConfiguration;
         private static bool _enableKeyboard;
@@ -843,6 +844,12 @@ namespace Ryujinx.Headless.SDL2
             PipelineCacheStorage.RequestSave(force != 0);
         }
 
+        [UnmanagedCallersOnly(EntryPoint = "switchium_set_audio_paused")]
+        public static void SetAudioPausedNative(bool shouldPause)
+        {
+            _audioDriver?.SetAudioPaused(shouldPause);
+        }
+
         [UnmanagedCallersOnly(EntryPoint = "pause_emulation")]
         public static void PauseEmulation(bool shouldPause)
         {
@@ -851,6 +858,7 @@ namespace Ryujinx.Headless.SDL2
 
             if (shouldPause)
             {
+                _audioDriver?.SetAudioPaused(true);
                 emulationContext?.System?.TogglePauseEmulation(true);
                 window?.SetPaused(true);
             }
@@ -858,6 +866,7 @@ namespace Ryujinx.Headless.SDL2
             {
                 window?.SetPaused(false);
                 emulationContext?.System?.TogglePauseEmulation(false);
+                _audioDriver?.SetAudioPaused(false);
             }
         }
 
@@ -1997,13 +2006,16 @@ namespace Ryujinx.Headless.SDL2
             // idk :3
             HLE.HOS.Services.Nifm.StaticService.AnyInternetRequestAccepted.isAnyInternetRequestAccepted = options.EnableInternetAccess;
 
+            SDL2HardwareDeviceDriver audioDriver = new();
+            _audioDriver = audioDriver;
+
             HLEConfiguration configuration = new(_virtualFileSystem,
                 _libHacHorizonManager,
                 _contentManager,
                 _accountManager,
                 _userChannelPersistence,
                 renderer,
-                new SDL2HardwareDeviceDriver(), // AppleHardwareDeviceDriver(), // Will rework Apple Audio later.
+                audioDriver, // AppleHardwareDeviceDriver(), // Will rework Apple Audio later.
                 options.ExpandRAM ? MemoryConfiguration.MemoryConfiguration8GiB : MemoryConfiguration.MemoryConfiguration4GiB,
                 window,
                 options.SystemLanguage,
@@ -2069,6 +2081,8 @@ namespace Ryujinx.Headless.SDL2
             {
                 // Clear the static references first: SwiftUI may react to the exit
                 // callback below and call back into these exports.
+                _audioDriver?.SetAudioPaused(true);
+                _audioDriver = null;
                 _emulationContext = null;
                 _window = null;
 
@@ -2165,6 +2179,8 @@ namespace Ryujinx.Headless.SDL2
             {
                 Switch failedContext = _emulationContext;
                 WindowBase failedWindow = _window;
+                _audioDriver?.SetAudioPaused(true);
+                _audioDriver = null;
                 _emulationContext = null;
                 _window = null;
 

@@ -17,6 +17,7 @@ namespace Ryujinx.Audio.Backends.SDL2
         private readonly ManualResetEvent _updateRequiredEvent;
         private readonly ManualResetEvent _pauseEvent;
         private readonly ConcurrentDictionary<SDL2HardwareDeviceSession, byte> _sessions;
+        private volatile bool _audioPaused;
 
         private readonly bool _supportSurroundConfiguration;
 
@@ -78,6 +79,31 @@ namespace Ryujinx.Audio.Backends.SDL2
             return _pauseEvent;
         }
 
+        public void SetAudioPaused(bool paused)
+        {
+            _audioPaused = paused;
+
+            try
+            {
+                if (paused)
+                {
+                    _pauseEvent.Reset();
+                }
+                else
+                {
+                    _pauseEvent.Set();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            foreach (SDL2HardwareDeviceSession session in _sessions.Keys)
+            {
+                session.SetExternalPaused(paused);
+            }
+        }
+
         public IHardwareDeviceSession OpenDeviceSession(Direction direction, IVirtualMemoryManager memoryManager, SampleFormat sampleFormat, uint sampleRate, uint channelCount)
         {
             if (channelCount == 0)
@@ -96,6 +122,11 @@ namespace Ryujinx.Audio.Backends.SDL2
             }
 
             SDL2HardwareDeviceSession session = new(this, memoryManager, sampleFormat, sampleRate, channelCount);
+
+            if (_audioPaused)
+            {
+                session.SetExternalPaused(true);
+            }
 
             _sessions.TryAdd(session, 0);
 

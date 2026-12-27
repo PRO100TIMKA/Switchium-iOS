@@ -66,6 +66,10 @@ final class RyujinxBridge {
         SN_pause_emulation(shouldPause)
     }
 
+    static func setAudioPaused(_ shouldPause: Bool) {
+        SN_switchium_set_audio_paused(shouldPause)
+    }
+
     static func stopEmulation() {
         SN_stop_emulation()
     }
@@ -222,6 +226,9 @@ func SN_set_native_window(_ layerPtr: UnsafeMutableRawPointer!)
 
 @_silgen_name("pause_emulation")
 func SN_pause_emulation(_ shouldPause: Bool)
+
+@_silgen_name("switchium_set_audio_paused")
+func SN_switchium_set_audio_paused(_ shouldPause: Bool)
 
 @_silgen_name("stop_emulation")
 func SN_stop_emulation()

@@ -22,6 +22,7 @@ struct EnvironmentVariable: Codable, Hashable {
 
 struct MeloNXApp: View {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("hasbeenfinished") var inSetup: Bool = true
     @AppStorage("skippedSetup") var skippedSetup: Bool = false
     @AppStorage("firstBoot") var firstBoot: Bool = false
@@ -79,27 +80,35 @@ struct MeloNXApp: View {
             } else {
                 SetupView(isInSetup: $inSetup)
                     .onAppear() {
-                        let mp3 = MusicSelectorView.getMP3s().first(where: { $0.builtIn })
-                        MusicSelectorView.playMusic(mp3)
                         skippedSetup = false
                     }
                     .onDisappear {
-                        Timer.scheduledTimer(withTimeInterval: 0.1, repeats: false) { _ in
-                            let music = NativeSettingsManager.shared.backgroundMusic("").value
-                            MusicSelectorView.stopMusic()
-                            if music.isEmpty {
-                                if let mp3 = MusicSelectorView.getMP3s().last(where: { $0.builtIn }) {
-                                    MusicSelectorView.setMusicItemPath(mp3)
-                                    MusicSelectorView.playMusic()
-                                }
-                            } else {
-                                MusicSelectorView.playMusic()
-                            }
+                        // Never auto-start background music after leaving Setup unless the user
+                        // explicitly opted in and the app is currently foreground active.
+                        MusicSelectorView.stopMusic()
+                        let enabled = NativeSettingsManager.shared.setting(
+                            forKey: MusicSelectorView.launcherMusicEnabledKey,
+                            default: SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled
+                        ).value
+                        if enabled && !NativeSettingsManager.shared.backgroundMusic("").value.isEmpty {
+                            MusicSelectorView.playMusic()
                         }
                     }
             }
         }
         .preferredColorScheme(appearanceMode.preferredColorScheme)
+        .onChange(of: scenePhase) { newPhase in
+            switch newPhase {
+            case .active:
+                AppDelegate.handleAppLifecycleTransition(to: .active)
+            case .inactive:
+                AppDelegate.handleAppLifecycleTransition(to: .inactive)
+            case .background:
+                AppDelegate.handleAppLifecycleTransition(to: .background)
+            @unknown default:
+                AppDelegate.handleAppLifecycleTransition(to: .inactive)
+            }
+        }
     }
     
     func setupEnvironment() {

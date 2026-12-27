@@ -419,7 +419,7 @@ struct SetupView: View {
                     MusicSelectorView.stopMusic()
                 } else {
                     let mp3 = MusicSelectorView.getMP3s().first(where: { $0.builtIn })
-                    MusicSelectorView.playMusic(mp3)
+                    MusicSelectorView.playMusic(mp3, userInitiatedPreview: true)
                 }
             }
             .onTapGesture(count: 2) {

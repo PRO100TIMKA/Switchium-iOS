@@ -3,7 +3,8 @@
 //  MeloNX / Switchium-iOS
 //
 //  Created by Stossy11 on 18/07/2025.
-//  Switchium-iOS modifications (AVAudioSession configuration & iCloud backup exclusion), AGPL-3.0.
+//  Switchium-iOS modifications (strict foreground-gated AVAudioSession & SDL2
+//  audio lifecycle, zero background audio leaks, iCloud backup exclusion), AGPL-3.0.
 //
 
 import AVFoundation
@@ -16,6 +17,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     static var window: UIWindow?
     static var url: URL?
 
+    private static var lifecycleObserversRegistered = false
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -26,7 +29,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Exclude locally imported keys, firmware, ROMs, mods, and caches from iCloud Backup.
         SwitchiumStorageGuard.excludeAppDataDirectoriesFromBackup()
 
-        // Configure playback audio session so game audio plays cleanly and recovers after interruptions.
+        // Configure audio session observers without eagerly interrupting other apps' audio.
         configureAudioSession()
 
         let window = UIWindow(frame: UIScreen.main.bounds)
@@ -40,13 +43,58 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
+            // Prepare playback category lazily; activation happens only when game audio
+            // starts or when the user explicitly opts in to launcher background music.
             try session.setCategory(.playback, mode: .default, options: [])
-            try session.setActive(true)
         } catch {
-            print("[Switchium] AVAudioSession setup warning: \(error.localizedDescription)")
+            print("[Switchium] AVAudioSession category setup warning: \(error.localizedDescription)")
         }
 
-        NotificationCenter.default.addObserver(
+        guard !Self.lifecycleObserversRegistered else { return }
+        Self.lifecycleObserversRegistered = true
+
+        let center = NotificationCenter.default
+
+        // App lifecycle notifications: guarantee immediate silence in app switcher,
+        // background, and lock screen, and notify other apps (Spotify/YouTube) to resume.
+        center.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Self.handleAppLifecycleTransition(to: .inactive)
+        }
+
+        center.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Self.handleAppLifecycleTransition(to: .background)
+        }
+
+        center.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            // Remain quiet until didBecomeActive confirms the app is truly foreground active.
+            if UIApplication.shared.applicationState != .active {
+                MusicSelectorView.stopMusic()
+            }
+        }
+
+        center.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            Self.handleAppLifecycleTransition(to: .active)
+        }
+
+        // Audio interruptions (phone calls, Siri, alarms): pause on begin and ONLY
+        // re-activate on end if Switchium is currently foreground `.active`.
+        center.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: session,
             queue: .main
@@ -57,15 +105,22 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 return
             }
 
-            if type == .ended {
-                let s = AVAudioSession.sharedInstance()
-                try? s.setCategory(.playback, mode: .default, options: [])
-                try? s.setActive(true)
+            let snapshot = Self.currentAudioLifecycleSnapshot()
+            switch type {
+            case .began:
+                let decision = SwitchiumAudioLifecyclePolicy.onAudioInterruptionBegan(snapshot)
+                Self.applyAudioDecision(decision)
+            case .ended:
+                let decision = SwitchiumAudioLifecyclePolicy.onAudioInterruptionEnded(snapshot)
+                Self.applyAudioDecision(decision)
+            @unknown default:
+                break
             }
         }
 
-        // Recover cleanly when AirPods / Bluetooth headsets connect or disconnect mid-game.
-        NotificationCenter.default.addObserver(
+        // Route changes (AirPods / Bluetooth headset connect/disconnect): NEVER activate
+        // the audio session if the app is backgrounded, inactive, or the screen is locked.
+        center.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: session,
             queue: .main
@@ -78,23 +133,107 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
             switch reason {
             case .oldDeviceUnavailable, .newDeviceAvailable, .categoryChange:
-                let s = AVAudioSession.sharedInstance()
-                try? s.setCategory(.playback, mode: .default, options: [])
-                try? s.setActive(true)
+                let snapshot = Self.currentAudioLifecycleSnapshot()
+                let decision = SwitchiumAudioLifecyclePolicy.onAudioRouteChange(
+                    snapshot,
+                    oldDeviceUnavailable: reason == .oldDeviceUnavailable
+                )
+                Self.applyAudioDecision(decision)
             default:
                 break
             }
         }
 
-        // Re-establish playback session if iOS resets system media services.
-        NotificationCenter.default.addObserver(
+        // Media services reset: only re-establish category/session when `.active`.
+        center.addObserver(
             forName: AVAudioSession.mediaServicesWereResetNotification,
             object: session,
             queue: .main
         ) { _ in
-            let s = AVAudioSession.sharedInstance()
-            try? s.setCategory(.playback, mode: .default, options: [])
-            try? s.setActive(true)
+            let snapshot = Self.currentAudioLifecycleSnapshot()
+            let decision = SwitchiumAudioLifecyclePolicy.onMediaServicesReset(snapshot)
+            Self.applyAudioDecision(decision)
+        }
+    }
+
+    static func currentLifecycleState() -> SwitchiumAppLifecycleState {
+        switch UIApplication.shared.applicationState {
+        case .active:
+            return .active
+        case .inactive:
+            return .inactive
+        case .background:
+            return .background
+        @unknown default:
+            return .inactive
+        }
+    }
+
+    static func currentAudioLifecycleSnapshot(
+        overrideState: SwitchiumAppLifecycleState? = nil
+    ) -> SwitchiumAudioLifecycleSnapshot {
+        let state = overrideState ?? currentLifecycleState()
+        let ryujinx = Ryujinx.shared
+        let musicEnabled = NativeSettingsManager.shared.setting(
+            forKey: MusicSelectorView.launcherMusicEnabledKey,
+            default: SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled
+        ).value
+        let selectedTrack = NativeSettingsManager.shared.backgroundMusic("").value
+        let playRandom = NativeSettingsManager.shared.playRandom.value
+
+        return SwitchiumAudioLifecycleSnapshot(
+            appState: state,
+            isEmulationRunning: ryujinx.isRunning,
+            isManuallyPaused: ryujinx.isManuallyPaused,
+            isLauncherMusicEnabled: musicEnabled,
+            isLauncherMusicSelected: !selectedTrack.isEmpty || playRandom
+        )
+    }
+
+    static func handleAppLifecycleTransition(to state: SwitchiumAppLifecycleState) {
+        let snapshot = currentAudioLifecycleSnapshot(overrideState: state)
+        let decision = SwitchiumAudioLifecyclePolicy.onLifecycleTransition(snapshot)
+        applyAudioDecision(decision)
+    }
+
+    static func activateAudioSessionForForegroundPlayback() {
+        guard UIApplication.shared.applicationState == .active else {
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+    }
+
+    static func deactivateAudioSessionNotifyingOthers() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private static func applyAudioDecision(_ decision: SwitchiumAudioLifecycleDecision) {
+        if decision.shouldStopLauncherMusic {
+            MusicSelectorView.stopMusic()
+        }
+
+        if decision.shouldPauseEmulationAudio {
+            RyujinxBridge.setAudioPaused(true)
+        }
+
+        if decision.shouldDeactivateAudioSession {
+            deactivateAudioSessionNotifyingOthers()
+            return
+        }
+
+        if decision.shouldActivateAudioSession && UIApplication.shared.applicationState == .active {
+            activateAudioSessionForForegroundPlayback()
+        }
+
+        if decision.shouldResumeEmulationAudio && UIApplication.shared.applicationState == .active {
+            RyujinxBridge.setAudioPaused(false)
+        }
+
+        if decision.shouldPlayLauncherMusic && UIApplication.shared.applicationState == .active {
+            MusicSelectorView.playMusic()
         }
     }
 

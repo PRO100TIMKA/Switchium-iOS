@@ -25,6 +25,7 @@ namespace Ryujinx.Audio.Backends.SDL2
         private readonly int _bytesPerFrame;
         private uint _sampleCount;
         private bool _started;
+        private volatile bool _externalPaused;
         private float _volume;
         private readonly ushort _nativeSampleFormat;
 
@@ -65,7 +66,7 @@ namespace Ryujinx.Audio.Backends.SDL2
 
                     _outputStream = newOutputStream;
 
-                    SDL_PauseAudioDevice(_outputStream, _started ? 0 : 1);
+                    SDL_PauseAudioDevice(_outputStream, (_started && !_externalPaused) ? 0 : 1);
 
                     Logger.Info?.Print(LogClass.Audio, $"New audio stream setup with a target sample count of {_sampleCount}");
                 }
@@ -75,6 +76,13 @@ namespace Ryujinx.Audio.Backends.SDL2
         private unsafe void Update(IntPtr userdata, IntPtr stream, int streamLength)
         {
             Span<byte> streamSpan = new((void*)stream, streamLength);
+
+            if (_externalPaused)
+            {
+                streamSpan.Clear();
+
+                return;
+            }
 
             int maxFrameCount = (int)GetSampleCount(streamLength);
             int bufferedFrames = _ringBuffer.Length / _bytesPerFrame;
@@ -178,12 +186,22 @@ namespace Ryujinx.Audio.Backends.SDL2
         {
             if (!_started)
             {
+                _started = true;
+
                 if (_outputStream != 0)
                 {
-                    SDL_PauseAudioDevice(_outputStream, 0);
+                    SDL_PauseAudioDevice(_outputStream, _externalPaused ? 1 : 0);
                 }
+            }
+        }
 
-                _started = true;
+        internal void SetExternalPaused(bool paused)
+        {
+            _externalPaused = paused;
+
+            if (_outputStream != 0)
+            {
+                SDL_PauseAudioDevice(_outputStream, (paused || !_started) ? 1 : 0);
             }
         }
 

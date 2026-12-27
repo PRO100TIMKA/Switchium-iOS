@@ -23,9 +23,11 @@ struct MusicItem: Codable, Identifiable {
 }
 
 struct MusicSelectorView: View {
+    static let launcherMusicEnabledKey = "enableLauncherMusic"
     var fileManager: FileManager = .default
     @State var items: [MusicItem] = []
     @State static var delegate: MusicPlayerDelegate = .init()
+    @AppStorage("enableLauncherMusic") var launcherMusicEnabled = SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled
     @AppStorage("playRandom") var random = false
     @AppStorage("loopBackground") var loop = true
     static let mp3Directory = URL.documentsDirectory.appendingPathComponent("audio")
@@ -34,6 +36,7 @@ struct MusicSelectorView: View {
     @StateObject var nativeSettings: NativeSettingsManager = .shared
     static var nativeSettings: NativeSettingsManager = .shared
     static var audioPlayer: AVAudioPlayer?
+    static var pendingStartTimer: Timer?
     static var isPlaying: Bool {
         return audioPlayer?.isPlaying ?? false
     }
@@ -44,7 +47,21 @@ struct MusicSelectorView: View {
         return randomItem
     }
     
-    static func playMusic(_ musicItem: MusicItem? = nil, at: TimeInterval? = nil) {
+    static func playMusic(_ musicItem: MusicItem? = nil, at: TimeInterval? = nil, userInitiatedPreview: Bool = false) {
+        let enabled = nativeSettings.setting(
+            forKey: launcherMusicEnabledKey,
+            default: SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled
+        ).value
+        let canPlay = SwitchiumAudioLifecyclePolicy.canStartLauncherMusic(
+            appState: AppDelegate.currentLifecycleState(),
+            isEmulationRunning: Ryujinx.shared.isRunning,
+            isLauncherMusicEnabled: enabled,
+            userInitiatedPreview: userInitiatedPreview
+        )
+        guard canPlay else {
+            stopMusic()
+            return
+        }
         
         let mp3Directory = URL.documentsDirectory.appendingPathComponent("audio")
         var selectedItem = musicItem?.path ?? nativeSettings.backgroundMusic("").value
@@ -68,6 +85,7 @@ struct MusicSelectorView: View {
         if !selectedItem.isEmpty && fileManager.fileExists(atPath: fullPath.path) {
             do {
                 if audioPlayer == nil || !isPlaying {
+                    AppDelegate.activateAudioSessionForForegroundPlayback()
                     audioPlayer = try AVAudioPlayer(contentsOf: fullPath)
                     audioPlayer?.currentTime = at ?? 0
                     audioPlayer?.prepareToPlay()
@@ -86,6 +104,8 @@ struct MusicSelectorView: View {
     
     
     static func stopMusic() {
+        pendingStartTimer?.invalidate()
+        pendingStartTimer = nil
         if audioPlayer != nil || isPlaying {
             audioPlayer?.stop()
             audioPlayer = nil
@@ -125,6 +145,18 @@ struct MusicSelectorView: View {
         iOSNav {
             List {
                 Section {
+                    Toggle("Enable Launcher Background Music", isOn: $launcherMusicEnabled)
+                        .onChange(of: launcherMusicEnabled) { isOn in
+                            if !isOn {
+                                Self.stopMusic()
+                                if !Ryujinx.shared.isRunning {
+                                    AppDelegate.deactivateAudioSessionNotifyingOthers()
+                                }
+                            } else if !nativeSettings.backgroundMusic("").value.isEmpty {
+                                Self.playMusic()
+                            }
+                        }
+
                     if items.isEmpty {
                         emptyStateView
                     } else if items.count > 1 {
@@ -134,6 +166,8 @@ struct MusicSelectorView: View {
                     if items.count >= 1, !nativeSettings.backgroundMusic("").value.isEmpty, !self.random {
                         Toggle("Loop", isOn: $loop)
                     }
+                } footer: {
+                    Text("Off by default. Launcher music always stops automatically when a game starts, when Switchium moves to the background, or when the screen locks.")
                 }
                 
                 Section("Built In") {
@@ -174,7 +208,7 @@ struct MusicSelectorView: View {
                     } else if !nativeSettings.backgroundMusic("").value.isEmpty {
                         Button {
                             audioplayerChanged.toggle()
-                            Self.playMusic()
+                            Self.playMusic(userInitiatedPreview: true)
                         } label: {
                             Label("Play", systemImage: "play")
                         }
@@ -333,6 +367,19 @@ struct MusicSelectorView: View {
 class MusicPlayerDelegate: NSObject, AVAudioPlayerDelegate {
     var nativeSettings: NativeSettingsManager = .shared
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        let enabled = nativeSettings.setting(
+            forKey: MusicSelectorView.launcherMusicEnabledKey,
+            default: SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled
+        ).value
+        guard SwitchiumAudioLifecyclePolicy.canStartLauncherMusic(
+            appState: AppDelegate.currentLifecycleState(),
+            isEmulationRunning: Ryujinx.shared.isRunning,
+            isLauncherMusicEnabled: enabled
+        ) else {
+            MusicSelectorView.stopMusic()
+            return
+        }
+
         if nativeSettings.playRandom.value {
             player.stop()
             MusicSelectorView.audioPlayer = nil

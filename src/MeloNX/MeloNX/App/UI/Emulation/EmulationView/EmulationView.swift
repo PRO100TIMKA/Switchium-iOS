@@ -136,21 +136,32 @@ struct EmulationView: View {
         .onKeyPress()
         .focused($isFocused)
         .onChange(of: scenePhase) { newPhase in
-            // Detect when the app enters the background.
-            // Note: `pauseEmu` indicates whether the next menu tap should pause (`true` = running -> shows "Pause").
+            // Detect when the app enters the background or becomes inactive.
+            // Respect `ryujinx.isManuallyPaused` so returning from background never
+            // unpauses a game or resumes audio that the user manually paused.
             if newPhase == .background {
+                RyujinxBridge.setAudioPaused(true)
                 RyujinxBridge.pauseEmulation(true)
                 isInBackground = true
                 pauseEmu = false
             } else if newPhase == .active {
-                RyujinxBridge.pauseEmulation(false)
                 isInBackground = false
-                pauseEmu = true
+                if !ryujinx.isManuallyPaused {
+                    AppDelegate.activateAudioSessionForForegroundPlayback()
+                    RyujinxBridge.pauseEmulation(false)
+                    RyujinxBridge.setAudioPaused(false)
+                    pauseEmu = true
+                } else {
+                    RyujinxBridge.setAudioPaused(true)
+                    pauseEmu = false
+                }
             } else if newPhase == .inactive {
+                // Always silence audio immediately in app switcher / control center / lock screen.
+                RyujinxBridge.setAudioPaused(true)
                 // StikDebug's PiP window / notification banners briefly make the
                 // scene inactive. While the game is still loading (no first frame
-                // yet), pausing here would leave the Loading overlay up forever,
-                // so skip the pause until emulation is actually running.
+                // yet), pausing emulation here would leave the Loading overlay up forever,
+                // so skip pausing the render loop until emulation is actually running.
                 if !Ryujinx.shared.showLoading {
                     RyujinxBridge.pauseEmulation(true)
                     isInBackground = true
@@ -201,7 +212,15 @@ struct EmulationView: View {
     @ViewBuilder
     private var menuButton: some View {
         Button {
-            RyujinxBridge.pauseEmulation(pauseEmu)
+            let shouldPause = pauseEmu
+            ryujinx.isManuallyPaused = shouldPause
+            RyujinxBridge.pauseEmulation(shouldPause)
+            RyujinxBridge.setAudioPaused(shouldPause)
+            if shouldPause {
+                AppDelegate.deactivateAudioSessionNotifyingOthers()
+            } else {
+                AppDelegate.activateAudioSessionForForegroundPlayback()
+            }
             pauseEmu.toggle()
         } label: {
             Label {
