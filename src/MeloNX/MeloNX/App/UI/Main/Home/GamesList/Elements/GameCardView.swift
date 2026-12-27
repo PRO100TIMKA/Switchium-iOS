@@ -183,7 +183,7 @@ struct GameCardView: View {
             Spacer()
         }
         .padding(12)
-        .frame(width: 174, minHeight: 238, alignment: .top)
+        .frame(minWidth: 174, maxWidth: 174, minHeight: 238, alignment: .top)
         .liquidGlass(cornerRadius: 16) {
             RoundedRectangle(cornerRadius: 16)
                 .fill(colorScheme == .dark ? Color(.systemGray6) : Color.white)
