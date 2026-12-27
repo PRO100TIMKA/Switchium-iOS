@@ -45,8 +45,9 @@ namespace Ryujinx.Headless.SDL2
             _mainThreadActions.Enqueue(action);
         }
 
-        public bool _isPaused;
+        public volatile bool _isPaused;
         public ManualResetEvent _pauseEvent;
+        private int _disposed;
 
         public NpadManager NpadManager;
         public TouchScreenManager TouchScreenManager;
@@ -80,8 +81,8 @@ namespace Ryujinx.Headless.SDL2
 
         private long _ticks;
         private long _lastPresentTimestamp;
-        public bool _isActive;
-        private bool _isStopped;
+        public volatile bool _isActive;
+        private volatile bool _isStopped;
         private uint _windowId;
 
         private string _gpuDriverName;
@@ -282,24 +283,51 @@ namespace Ryujinx.Headless.SDL2
             Renderer?.Window.SetScalingFilterLevel(ScalingFilterLevel);
         }
 
+        public void SetPaused(bool paused)
+        {
+            _isPaused = paused;
+
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            try
+            {
+                if (paused)
+                {
+                    _pauseEvent.Reset();
+                }
+                else
+                {
+                    _pauseEvent.Set();
+                }
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
         public void Render()
         {
-            InitializeWindowRenderer();
-
-            Device.Gpu.Renderer.Initialize(_glLogLevel);
-
-            InitializeRenderer();
-
-            SetAntiAliasing();
-
-            SetScalingFilter();
-
-            _gpuDriverName = GetGpuDriverName();
-
-            bool firstFrame = true;
-
-            Device.Gpu.Renderer.RunLoop(() =>
+            try
             {
+                InitializeWindowRenderer();
+
+                Device.Gpu.Renderer.Initialize(_glLogLevel);
+
+                InitializeRenderer();
+
+                SetAntiAliasing();
+
+                SetScalingFilter();
+
+                _gpuDriverName = GetGpuDriverName();
+
+                bool firstFrame = true;
+
+                Device.Gpu.Renderer.RunLoop(() =>
+                {
                 Span<MelioraGuestMemoryRegion> melioraGuestRegions = stackalloc MelioraGuestMemoryRegion[4];
 
                 // Meliora: new emulation session — give the adaptive controller a clean
@@ -319,7 +347,19 @@ namespace Ryujinx.Headless.SDL2
                         return;
                     }
 
-                    _pauseEvent.WaitOne();
+                    if (_isPaused)
+                    {
+                        // Drain queued GPU commands before blocking so no Metal command buffers
+                        // are submitted while iOS moves the application into the background.
+                        Device.Gpu.Renderer.BackgroundContextAction(() => { });
+
+                        _pauseEvent.WaitOne();
+
+                        if (_isStopped || !_isActive)
+                        {
+                            return;
+                        }
+                    }
 
                     _ticks += _chrono.ElapsedTicks;
 
@@ -429,9 +469,26 @@ namespace Ryujinx.Headless.SDL2
                 }
 
                 _gpuDoneEvent.Set();
-            });
+                });
 
-            FinalizeWindowRenderer();
+                FinalizeWindowRenderer();
+            }
+            catch (Exception ex)
+            {
+                Logger.Error?.Print(LogClass.Application, $"Render loop terminated with an error: {ex}");
+                _isStopped = true;
+                _isActive = false;
+            }
+            finally
+            {
+                try
+                {
+                    _gpuDoneEvent.Set();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+            }
         }
 
         public void Exit()
@@ -444,13 +501,35 @@ namespace Ryujinx.Headless.SDL2
                 return;
             }
 
-            _gpuCancellationTokenSource.Cancel();
-
             _isStopped = true;
             _isActive = false;
+            _isPaused = false;
 
-            _exitEvent.WaitOne();
-            _exitEvent.Dispose();
+            try
+            {
+                _gpuCancellationTokenSource.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            // Unblock GUI.RenderLoop if emulation was paused (e.g., backgrounded on iOS)
+            // before waiting on shutdown events.
+            try
+            {
+                _pauseEvent.Set();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+
+            try
+            {
+                _exitEvent.WaitOne();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
         }
 
         public static void ProcessMainThreadQueue()
@@ -611,6 +690,12 @@ namespace Ryujinx.Headless.SDL2
 
         public bool DisplayErrorAppletDialog(string title, string message, string[] buttonsText)
         {
+            if (OperatingSystem.IsIOS())
+            {
+                Logger.Warning?.Print(LogClass.ServiceAm, $"Error Applet ({title}): {message}");
+                return true;
+            }
+
             SDL_MessageBoxData data = new()
             {
                 title = title,
@@ -641,12 +726,32 @@ namespace Ryujinx.Headless.SDL2
 
         protected virtual void Dispose(bool disposing)
         {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
             if (disposing)
             {
+                _isStopped = true;
                 _isActive = false;
+                _isPaused = false;
+
+                try
+                {
+                    _pauseEvent?.Set();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+
                 TouchScreenManager?.Dispose();
                 NpadManager?.Dispose();
                 MouseDriver?.Dispose();
+
+                _pauseEvent?.Dispose();
+                _exitEvent?.Dispose();
+                _gpuCancellationTokenSource?.Dispose();
 
                 if (this is not Vulkan.MoltenVKWindow)
                 {

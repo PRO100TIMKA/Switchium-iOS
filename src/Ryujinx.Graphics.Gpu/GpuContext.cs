@@ -112,6 +112,7 @@ namespace Ryujinx.Graphics.Gpu
         private readonly ulong _firstTimestamp;
 
         private readonly ManualResetEvent _gpuReadyEvent;
+        private int _isDisposed;
 
         /// <summary>
         /// Creates a new instance of the GPU emulation context.
@@ -498,6 +499,11 @@ namespace Ryujinx.Graphics.Gpu
         /// </summary>
         public void Dispose()
         {
+            if (Interlocked.Exchange(ref _isDisposed, 1) != 0)
+            {
+                return;
+            }
+
             GPFifo.Dispose();
             HostInitalized.Dispose();
             _gpuReadyEvent.Dispose();

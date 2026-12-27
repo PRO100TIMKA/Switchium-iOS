@@ -166,21 +166,10 @@ namespace Ryujinx.Headless.SDL2.Vulkan
 
         protected unsafe override void FinalizeWindowRenderer()
         {
-            if (_surfaceCreated)
-            {
-                try
-                {
-                    _surfaceApi?.DestroySurface(_instance, _surface, null);
-                }
-                catch (Exception ex)
-                {
-                    Logger.Warning?.Print(LogClass.Application, $"Failed to destroy the Metal surface: {ex.Message}");
-                }
-
-                _surface = default;
-                _surfaceCreated = false;
-            }
-            
+            // VulkanRenderer.Dispose() already destroys _surface before destroying _instance.
+            // Destroying it here as well causes a double-free after DisposeGpu() runs.
+            _surface = default;
+            _surfaceCreated = false;
             nativeMetalLayer = IntPtr.Zero;
         }
 

@@ -140,7 +140,16 @@ namespace Ryujinx.HLE.HOS.Services
 
             context.ResponseData.BaseStream.Seek(_isDomain ? 0x20 : 0x10, SeekOrigin.Begin);
 
-            ResultCode result = service.InvokeCmifMethod(commandId, context);
+            ResultCode result;
+            try
+            {
+                result = service.InvokeCmifMethod(commandId, context);
+            }
+            catch (ServiceNotImplementedException ex) when (context.Device?.Configuration?.IgnoreMissingServices == true)
+            {
+                Logger.Warning?.Print(LogClass.KernelIpc, $"Missing service {service.GetType().FullName}: {commandId} ignored ({ex.Message.Split(Environment.NewLine)[0]})");
+                result = ResultCode.Success;
+            }
 
             if (_isDomain)
             {
@@ -166,7 +175,16 @@ namespace Ryujinx.HLE.HOS.Services
 
             context.ResponseData.BaseStream.Seek(0x4, SeekOrigin.Begin);
 
-            ResultCode result = InvokeTipcMethod(commandId, context);
+            ResultCode result;
+            try
+            {
+                result = InvokeTipcMethod(commandId, context);
+            }
+            catch (ServiceNotImplementedException ex) when (context.Device?.Configuration?.IgnoreMissingServices == true)
+            {
+                Logger.Warning?.Print(LogClass.KernelIpc, $"Missing TIPC service {GetType().FullName}: {commandId} ignored ({ex.Message.Split(Environment.NewLine)[0]})");
+                result = ResultCode.Success;
+            }
 
             context.ResponseData.BaseStream.Seek(0, SeekOrigin.Begin);
 

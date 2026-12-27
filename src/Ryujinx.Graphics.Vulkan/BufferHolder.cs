@@ -431,39 +431,55 @@ namespace Ryujinx.Graphics.Vulkan
         {
             _flushLock.EnterReadLock();
 
-            WaitForFlushFence();
-
-            Span<byte> result;
-
-            if (_map != IntPtr.Zero)
+            try
             {
-                result = GetDataStorage(offset, size);
+                WaitForFlushFence();
 
-                // Need to be careful here, the buffer can't be unmapped while the data is being used.
-                _buffer.IncrementReferenceCount();
+                Span<byte> result;
 
+                if (_map != IntPtr.Zero)
+                {
+                    // Guard against concurrent disposal before pinning/reading host-mapped memory.
+                    if (!_buffer.TryIncrementReferenceCount())
+                    {
+                        MelioraReadbackGuard.LogBrokenState("BufferHolder.GetData",
+                            $"buffer is no longer alive (offset=0x{offset:X}, size=0x{size:X}, totalSize=0x{Size:X})");
+                        return default;
+                    }
+
+                    try
+                    {
+                        result = GetDataStorage(offset, size);
+                    }
+                    catch
+                    {
+                        _buffer.DecrementReferenceCount();
+                        throw;
+                    }
+
+                    return PinnedSpan<byte>.UnsafeFromSpan(result, _buffer.DecrementReferenceCount);
+                }
+
+                BackgroundResource resource = _gd.BackgroundResources.Get();
+
+                if (_gd.CommandBufferPool.OwnedByCurrentThread)
+                {
+                    _gd.FlushAllCommands();
+
+                    result = resource.GetFlushBuffer().GetBufferData(_gd.CommandBufferPool, this, offset, size);
+                }
+                else
+                {
+                    result = resource.GetFlushBuffer().GetBufferData(resource.GetPool(), this, offset, size);
+                }
+
+                // Flush buffer is pinned until the next GetBufferData on the thread, which is fine for current uses.
+                return PinnedSpan<byte>.UnsafeFromSpan(result);
+            }
+            finally
+            {
                 _flushLock.ExitReadLock();
-
-                return PinnedSpan<byte>.UnsafeFromSpan(result, _buffer.DecrementReferenceCount);
             }
-
-            BackgroundResource resource = _gd.BackgroundResources.Get();
-
-            if (_gd.CommandBufferPool.OwnedByCurrentThread)
-            {
-                _gd.FlushAllCommands();
-
-                result = resource.GetFlushBuffer().GetBufferData(_gd.CommandBufferPool, this, offset, size);
-            }
-            else
-            {
-                result = resource.GetFlushBuffer().GetBufferData(resource.GetPool(), this, offset, size);
-            }
-
-            _flushLock.ExitReadLock();
-
-            // Flush buffer is pinned until the next GetBufferData on the thread, which is fine for current uses.
-            return PinnedSpan<byte>.UnsafeFromSpan(result);
         }
 
         public unsafe Span<byte> GetDataStorage(int offset, int size)

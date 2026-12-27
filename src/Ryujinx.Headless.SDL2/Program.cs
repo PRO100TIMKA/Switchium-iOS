@@ -83,6 +83,8 @@ namespace Ryujinx.Headless.SDL2
         private static bool _enableKeyboard;
         private static bool _enableMouse;
         private static int _stopRequested;
+        private static int _unhandledExceptionRegistered;
+        private static volatile string _lastFirmwareInstallError = string.Empty;
         private static IntPtr nativeMetalLayer = IntPtr.Zero;
         private static readonly object metalLayerLock = new object();
         private static readonly object _initLock = new object();
@@ -694,14 +696,34 @@ namespace Ryujinx.Headless.SDL2
 
                 return Marshal.StringToHGlobalAnsi(firmwareVersion);
             }
+            catch (MissingKeyException ex)
+            {
+                string keyName = string.IsNullOrWhiteSpace(ex.Name) ? "unknown" : ex.Name;
+                string msg = $"Error: Missing key '{keyName}' in prod.keys. Your prod.keys does not cover this firmware's key generation (LibHac 0.19.0 supports up to 0x1F when all master_key entries are present; if Firmware 23.5.0 fails, use a matching 19.0.1 or 20.x Firmware + prod.keys pair). ✖";
+                return Marshal.StringToHGlobalAnsi(msg);
+            }
+            catch (InvalidDataException ex)
+            {
+                string msg = $"Error: Failed to decrypt firmware package ({ex.Message}). Verify that your prod.keys matches this firmware version and the ZIP is complete. ✖";
+                return Marshal.StringToHGlobalAnsi(msg);
+            }
             catch (Exception ex)
             {
                 return Marshal.StringToHGlobalAnsi($"Error: {ex.Message} ✖");
             }
         }
 
+        [UnmanagedCallersOnly(EntryPoint = "switchium_last_firmware_error")]
+        public static IntPtr GetLastFirmwareInstallErrorNative()
+        {
+            string err = _lastFirmwareInstallError ?? string.Empty;
+            return Marshal.StringToHGlobalAnsi(err);
+        }
+
         public static string InstallFirmware(string filePath)
         {
+            _lastFirmwareInstallError = string.Empty;
+
             if (string.IsNullOrEmpty(filePath))
             {
                 throw new ArgumentException("File path cannot be null or empty.", nameof(filePath));
@@ -727,9 +749,11 @@ namespace Ryujinx.Headless.SDL2
                 try
                 {
                     contentManager.InstallFirmware(filePath);
+                    _lastFirmwareInstallError = string.Empty;
                 }
                 catch (Exception ex)
                 {
+                    _lastFirmwareInstallError = ex.Message;
                     Logger.Error?.Print(LogClass.Application, $"Firmware installation failed: {ex}");
                 }
             });
@@ -822,9 +846,18 @@ namespace Ryujinx.Headless.SDL2
         [UnmanagedCallersOnly(EntryPoint = "pause_emulation")]
         public static void PauseEmulation(bool shouldPause)
         {
-            if (_emulationContext != null && _emulationContext.System != null)
+            Switch emulationContext = _emulationContext;
+            WindowBase window = _window;
+
+            if (shouldPause)
             {
-                _emulationContext.System.TogglePauseEmulation(shouldPause);
+                emulationContext?.System?.TogglePauseEmulation(true);
+                window?.SetPaused(true);
+            }
+            else
+            {
+                window?.SetPaused(false);
+                emulationContext?.System?.TogglePauseEmulation(false);
             }
         }
 
@@ -965,7 +998,7 @@ namespace Ryujinx.Headless.SDL2
 
                             LibHac.Result result = pfs.OpenFile(ref npdmFile.Ref, "/main.npdm".ToU8Span(), OpenMode.Read);
 
-                            if (ResultFs.PathNotFound.Includes(result))
+                            if (result.IsSuccess())
                             {
                                 Npdm npdm = new(npdmFile.Get.AsStream());
 
@@ -986,53 +1019,60 @@ namespace Ryujinx.Headless.SDL2
                             }
 
                             // Check if there is an update available.
-                            if (IsUpdateApplied(gameInfo.TitleId, out IFileSystem? updatedControlFs))
-                            {
-                                // Replace the original ControlFs by the updated one.
-                                controlFs = updatedControlFs;
-                            }
-
-                            ReadControlData(controlFs, controlHolder.ByteSpan);
-
-
-                            GetGameInformation(ref controlHolder.Value, out gameInfo.TitleName, out gameInfo.TitleId, out gameInfo.Developer, out gameInfo.Version);
-
-                            // Read the icon from the ControlFS and store it as a byte array
+                            FileStream? updateFileStream = null;
                             try
                             {
-                                using UniqueRef<IFile> icon = new();
-
-                                controlFs?.OpenFile(ref icon.Ref, $"/icon_{TitleLanguage}.dat".ToU8Span(), OpenMode.Read).ThrowIfFailure();
-
-                                using MemoryStream stream = new();
-
-                                icon.Get.AsStream().CopyTo(stream);
-                                gameInfo.Icon = stream.ToArray();
-                            }
-                            catch (HorizonResultException)
-                            {
-                                foreach (DirectoryEntryEx entry in controlFs.EnumerateEntries("/", "*"))
+                                if (IsUpdateApplied(gameInfo.TitleId, out IFileSystem? updatedControlFs, out updateFileStream))
                                 {
-                                    if (entry.Name == "control.nacp")
-                                    {
-                                        continue;
-                                    }
+                                    // Replace the original ControlFs by the updated one.
+                                    controlFs = updatedControlFs;
+                                }
 
-                                    using var icon = new UniqueRef<IFile>();
+                                ReadControlData(controlFs, controlHolder.ByteSpan);
 
-                                    controlFs?.OpenFile(ref icon.Ref, entry.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+                                GetGameInformation(ref controlHolder.Value, out gameInfo.TitleName, out gameInfo.TitleId, out gameInfo.Developer, out gameInfo.Version);
+
+                                // Read the icon from the ControlFS and store it as a byte array
+                                try
+                                {
+                                    using UniqueRef<IFile> icon = new();
+
+                                    controlFs?.OpenFile(ref icon.Ref, $"/icon_{TitleLanguage}.dat".ToU8Span(), OpenMode.Read).ThrowIfFailure();
 
                                     using MemoryStream stream = new();
 
                                     icon.Get.AsStream().CopyTo(stream);
                                     gameInfo.Icon = stream.ToArray();
-
-                                    if (gameInfo.Icon != null)
-                                    {
-                                        break;
-                                    }
                                 }
+                                catch (HorizonResultException)
+                                {
+                                    foreach (DirectoryEntryEx entry in controlFs.EnumerateEntries("/", "*"))
+                                    {
+                                        if (entry.Name == "control.nacp")
+                                        {
+                                            continue;
+                                        }
 
+                                        using var icon = new UniqueRef<IFile>();
+
+                                        controlFs?.OpenFile(ref icon.Ref, entry.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+
+                                        using MemoryStream stream = new();
+
+                                        icon.Get.AsStream().CopyTo(stream);
+                                        gameInfo.Icon = stream.ToArray();
+
+                                        if (gameInfo.Icon != null)
+                                        {
+                                            break;
+                                        }
+                                    }
+
+                                }
+                            }
+                            finally
+                            {
+                                updateFileStream?.Dispose();
                             }
                         }
                     }
@@ -1047,30 +1087,40 @@ namespace Ryujinx.Headless.SDL2
                             return reader.ReadBytes(size);
                         }
 
-                        gameStream.Seek(24, SeekOrigin.Begin);
-
-                        int assetOffset = reader.ReadInt32();
-
-                        if (Encoding.ASCII.GetString(Read(assetOffset, 4)) == "ASET")
+                        if (gameStream.Length >= 28)
                         {
-                            byte[] iconSectionInfo = Read(assetOffset + 8, 0x10);
+                            gameStream.Seek(24, SeekOrigin.Begin);
 
-                            long iconOffset = BitConverter.ToInt64(iconSectionInfo, 0);
-                            long iconSize = BitConverter.ToInt64(iconSectionInfo, 8);
+                            int assetOffset = reader.ReadInt32();
 
-                            ulong nacpOffset = reader.ReadUInt64();
-                            ulong nacpSize = reader.ReadUInt64();
-
-                            // Reads and stores game icon as byte array
-                            if (iconSize > 0)
+                            if (assetOffset > 0 && (long)assetOffset + 0x28 <= gameStream.Length && Encoding.ASCII.GetString(Read(assetOffset, 4)) == "ASET")
                             {
-                                gameInfo.Icon = Read(assetOffset + iconOffset, (int)iconSize);
+                                byte[] iconSectionInfo = Read(assetOffset + 8, 0x10);
+
+                                if (iconSectionInfo.Length == 0x10)
+                                {
+                                    long iconOffset = BitConverter.ToInt64(iconSectionInfo, 0);
+                                    long iconSize = BitConverter.ToInt64(iconSectionInfo, 8);
+
+                                    ulong nacpOffset = reader.ReadUInt64();
+                                    ulong nacpSize = reader.ReadUInt64();
+
+                                    // Reads and stores game icon as byte array
+                                    if (iconSize > 0 && iconOffset >= 0 && iconSize <= 4 * 1024 * 1024 && (long)assetOffset + iconOffset + iconSize <= gameStream.Length)
+                                    {
+                                        gameInfo.Icon = Read(assetOffset + iconOffset, (int)iconSize);
+                                    }
+
+                                    // Read the NACP data safely within stream and struct bounds
+                                    if (nacpSize > 0 && nacpSize <= (ulong)controlHolder.ByteSpan.Length && (ulong)assetOffset + nacpOffset + nacpSize <= (ulong)gameStream.Length)
+                                    {
+                                        byte[] nacpBytes = Read(assetOffset + (long)nacpOffset, (int)nacpSize);
+                                        nacpBytes.AsSpan(0, Math.Min(nacpBytes.Length, controlHolder.ByteSpan.Length)).CopyTo(controlHolder.ByteSpan);
+
+                                        GetGameInformation(ref controlHolder.Value, out gameInfo.TitleName, out gameInfo.TitleId, out gameInfo.Developer, out gameInfo.Version);
+                                    }
+                                }
                             }
-
-                            // Read the NACP data
-                            Read(assetOffset + (int)nacpOffset, (int)nacpSize).AsSpan().CopyTo(controlHolder.ByteSpan);
-
-                            GetGameInformation(ref controlHolder.Value, out gameInfo.TitleName, out gameInfo.TitleId, out gameInfo.Developer, out gameInfo.Version);
                         }
                     }
                 }
@@ -1149,7 +1199,7 @@ namespace Ryujinx.Headless.SDL2
                 }
                 else if (controlData.SaveDataOwnerId != 0)
                 {
-                    titleId = controlData.SaveDataOwnerId.ToString();
+                    titleId = controlData.SaveDataOwnerId.ToString("x16");
                 }
                 else if (controlData.AddOnContentBaseId != 0)
                 {
@@ -1224,9 +1274,10 @@ namespace Ryujinx.Headless.SDL2
                 return (mainNca, patchNca, controlNca);
             }
 
-            bool IsUpdateApplied(string? titleId, out IFileSystem? updatedControlFs)
+            bool IsUpdateApplied(string? titleId, out IFileSystem? updatedControlFs, out FileStream? updateFileStream)
             {
                 updatedControlFs = null;
+                updateFileStream = null;
 
                 string? updatePath = "(unknown)";
 
@@ -1238,7 +1289,8 @@ namespace Ryujinx.Headless.SDL2
 
                 try
                 {
-                    (Nca? patchNca, Nca? controlNca) = GetGameUpdateData(_virtualFileSystem, titleId, 0, out updatePath);
+                    (Nca? patchNca, Nca? controlNca, FileStream? openedFile) = GetGameUpdateData(_virtualFileSystem, titleId, 0, out updatePath);
+                    updateFileStream = openedFile;
 
                     if (patchNca != null && controlNca != null)
                     {
@@ -1246,20 +1298,27 @@ namespace Ryujinx.Headless.SDL2
 
                         return true;
                     }
+
+                    updateFileStream?.Dispose();
+                    updateFileStream = null;
                 }
                 catch (InvalidDataException)
                 {
+                    updateFileStream?.Dispose();
+                    updateFileStream = null;
                     Logger.Warning?.Print(LogClass.Application, $"The header key is incorrect or missing and therefore the NCA header content type check has failed. Errored File: {updatePath}");
                 }
                 catch (MissingKeyException exception)
                 {
+                    updateFileStream?.Dispose();
+                    updateFileStream = null;
                     Logger.Warning?.Print(LogClass.Application, $"Your key set is missing a key with the name: {exception.Name}. Errored File: {updatePath}");
                 }
 
                 return false;
             }
 
-            (Nca? patch, Nca? control) GetGameUpdateData(VirtualFileSystem fileSystem, string? titleId, int programIndex, out string? updatePath)
+            (Nca? patch, Nca? control, FileStream? fileStream) GetGameUpdateData(VirtualFileSystem fileSystem, string? titleId, int programIndex, out string? updatePath)
             {
                 updatePath = "";
 
@@ -1279,15 +1338,24 @@ namespace Ryujinx.Headless.SDL2
                         if (File.Exists(updatePath))
                         {
                             FileStream file = new(updatePath, FileMode.Open, FileAccess.Read);
-                            PartitionFileSystem nsp = new();
-                            nsp.Initialize(file.AsStorage()).ThrowIfFailure();
+                            try
+                            {
+                                PartitionFileSystem nsp = new();
+                                nsp.Initialize(file.AsStorage()).ThrowIfFailure();
 
-                            return GetGameUpdateDataFromPartition(fileSystem, nsp, titleIdBase.ToString("x16"), programIndex);
+                                (Nca? patchNca, Nca? controlNca) = GetGameUpdateDataFromPartition(fileSystem, nsp, titleIdBase.ToString("x16"), programIndex);
+                                return (patchNca, controlNca, file);
+                            }
+                            catch
+                            {
+                                file.Dispose();
+                                throw;
+                            }
                         }
                     }
                 }
 
-                return (null, null);
+                return (null, null, null);
             }
 
             (Nca? patchNca, Nca? controlNca) GetGameUpdateDataFromPartition(VirtualFileSystem fileSystem, PartitionFileSystem pfs, string titleId, int programIndex)
@@ -1735,29 +1803,8 @@ namespace Ryujinx.Headless.SDL2
             Logger.SetEnable(LogLevel.Guest, !option.LoggingDisableGuest);
             Logger.SetEnable(LogLevel.AccessLog, option.LoggingEnableFsAccessLog);
 
-            if (!option.DisableFileLog)
-            {
-                string logDir = AppDataManager.LogsDirPath;
-                FileStream logFile = null;
-
-                if (!string.IsNullOrEmpty(logDir))
-                {
-                    logFile = FileLogTarget.PrepareLogFile(logDir);
-                }
-
-                if (logFile != null)
-                {
-                    //Logger.AddTarget(new AsyncLogTargetWrapper(
-                    //    new FileLogTarget("file", logFile),
-                    //    1000,
-                    //    AsyncLogTargetOverflowAction.Block
-                    // ));
-                }
-                else
-                {
-                    Logger.Error?.Print(LogClass.Application, "No writable log directory available. Make sure either the Logs directory, Application Data, or the Ryujinx directory is writable.");
-                }
-            }
+            // File logging target is intentionally disabled on iOS (Swift LogCapture owns stdout);
+            // avoid leaking an unused FileStream handle per game launch.
 
             if (OperatingSystem.IsIOS()) 
             {
@@ -1765,18 +1812,27 @@ namespace Ryujinx.Headless.SDL2
                 Logger.Info?.Print(LogClass.Application, $"Increased Memory Limit: {option.MemoryEnt}");
             }
 
-            AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
+            if (Interlocked.Exchange(ref _unhandledExceptionRegistered, 1) == 0)
             {
-                var ex = e.ExceptionObject as Exception;
-                var trace = new System.Diagnostics.StackTrace(ex, true);
-                var frame = trace.GetFrame(0);
-                var file = frame?.GetFileName();
-                var line = frame?.GetFileLineNumber();
+                AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
+                {
+                    var ex = e.ExceptionObject as Exception;
+                    if (ex != null)
+                    {
+                        var trace = new System.Diagnostics.StackTrace(ex, true);
+                        var frame = trace.GetFrame(0);
+                        var file = frame?.GetFileName();
+                        var line = frame?.GetFileLineNumber();
 
-                Logger.Info?.Print(LogClass.Application,
-                    $"Unhandled exception: {ex}\nFile: {file}\nLine: {line}");
-
-            };
+                        Logger.Error?.Print(LogClass.Application,
+                            $"Unhandled exception: {ex}\nFile: {file}\nLine: {line}");
+                    }
+                    else
+                    {
+                        Logger.Error?.Print(LogClass.Application, $"Unhandled exception: {e.ExceptionObject}");
+                    }
+                };
+            }
 
 
             // Setup graphics configuration
@@ -2027,6 +2083,18 @@ namespace Ryujinx.Headless.SDL2
 
                 try
                 {
+                    // Switch.Dispose() does not dispose GpuContext; dispose it explicitly after
+                    // guest threads have stopped so ThreadedRenderer, MoltenVK/Vulkan swapchain,
+                    // surface, textures, and buffers are reclaimed before the next game starts.
+                    emulationContext.DisposeGpu();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warning?.Print(LogClass.Application, $"Failed to dispose the GPU context: {ex.Message}");
+                }
+
+                try
+                {
                     window.Dispose();
                 }
                 catch (Exception ex)
@@ -2093,114 +2161,130 @@ namespace Ryujinx.Headless.SDL2
 
 
 
-            if (Directory.Exists(path))
+            void CleanupFailedLoad()
             {
-                string[] romFsFiles = Directory.GetFiles(path, "*.istorage");
+                Switch failedContext = _emulationContext;
+                WindowBase failedWindow = _window;
+                _emulationContext = null;
+                _window = null;
 
-                if (romFsFiles.Length == 0)
+                try { failedContext?.Dispose(); } catch { }
+                try { failedContext?.DisposeGpu(); } catch { }
+                try { failedWindow?.Dispose(); } catch { }
+
+                if (OperatingSystem.IsIOS())
                 {
-                    romFsFiles = Directory.GetFiles(path, "*.romfs");
+                    TriggerCallback("exit-emulation");
                 }
+            }
 
-                if (romFsFiles.Length > 0)
+            try
+            {
+                if (Directory.Exists(path))
                 {
-                    Logger.Info?.Print(LogClass.Application, "Loading as cart with RomFS.");
+                    string[] romFsFiles = Directory.GetFiles(path, "*.istorage");
 
-                    if (!_emulationContext.LoadCart(path, romFsFiles[0]))
+                    if (romFsFiles.Length == 0)
                     {
-                        _emulationContext.Dispose();
+                        romFsFiles = Directory.GetFiles(path, "*.romfs");
+                    }
 
-                        return false;
+                    if (romFsFiles.Length > 0)
+                    {
+                        Logger.Info?.Print(LogClass.Application, "Loading as cart with RomFS.");
+
+                        if (!_emulationContext.LoadCart(path, romFsFiles[0]))
+                        {
+                            CleanupFailedLoad();
+                            return false;
+                        }
+                    }
+                    else
+                    {
+                        Logger.Info?.Print(LogClass.Application, "Loading as cart WITHOUT RomFS.");
+
+                        if (!_emulationContext.LoadCart(path))
+                        {
+                            CleanupFailedLoad();
+                            return false;
+                        }
+                    }
+                }
+                else if (File.Exists(path))
+                {
+                    switch (Path.GetExtension(path).ToLowerInvariant())
+                    {
+                        case ".xci":
+                            Logger.Info?.Print(LogClass.Application, "Loading as XCI.");
+
+                            if (!_emulationContext.LoadXci(path))
+                            {
+                                CleanupFailedLoad();
+                                return false;
+                            }
+                            break;
+                        case ".nca":
+                            Logger.Info?.Print(LogClass.Application, "Loading as NCA.");
+
+                            if (!_emulationContext.LoadNca(path))
+                            {
+                                CleanupFailedLoad();
+                                return false;
+                            }
+                            break;
+                        case ".nsp":
+                        case ".pfs0":
+                            Logger.Info?.Print(LogClass.Application, "Loading as NSP.");
+
+                            if (!_emulationContext.LoadNsp(path))
+                            {
+                                CleanupFailedLoad();
+                                return false;
+                            }
+                            break;
+                        default:
+                            if (isFirmwareTitle)
+                            {
+                                Logger.Info?.Print(LogClass.Application, "Loading as Firmware Title (NCA).");
+
+                                if (!_emulationContext.LoadNca(path))
+                                {
+                                    CleanupFailedLoad();
+                                    return false;
+                                }
+                            }
+                            else
+                            {
+                                Logger.Info?.Print(LogClass.Application, "Loading as Homebrew.");
+                                try
+                                {
+                                    if (!_emulationContext.LoadProgram(path))
+                                    {
+                                        CleanupFailedLoad();
+                                        return false;
+                                    }
+                                }
+                                catch (ArgumentOutOfRangeException)
+                                {
+                                    Logger.Error?.Print(LogClass.Application, "The specified file is not supported by Ryujinx.");
+                                    CleanupFailedLoad();
+                                    return false;
+                                }
+                            }
+                            break;
                     }
                 }
                 else
                 {
-                    Logger.Info?.Print(LogClass.Application, "Loading as cart WITHOUT RomFS.");
-
-                    if (!_emulationContext.LoadCart(path))
-                    {
-                        _emulationContext.Dispose();
-
-                        return false;
-                    }
+                    Logger.Warning?.Print(LogClass.Application, $"Couldn't load '{options.InputPath}'. Please specify a valid XCI/NCA/NSP/PFS0/NRO file.");
+                    CleanupFailedLoad();
+                    return false;
                 }
             }
-            else if (File.Exists(path))
+            catch
             {
-                switch (Path.GetExtension(path).ToLowerInvariant())
-                {
-                    case ".xci":
-                        Logger.Info?.Print(LogClass.Application, "Loading as XCI.");
-
-                        if (!_emulationContext.LoadXci(path))
-                        {
-                            _emulationContext.Dispose();
-
-                            return false;
-                        }
-                        break;
-                    case ".nca":
-                        Logger.Info?.Print(LogClass.Application, "Loading as NCA.");
-
-                        if (!_emulationContext.LoadNca(path))
-                        {
-                            _emulationContext.Dispose();
-
-                            return false;
-                        }
-                        break;
-                    case ".nsp":
-                    case ".pfs0":
-                        Logger.Info?.Print(LogClass.Application, "Loading as NSP.");
-
-                        if (!_emulationContext.LoadNsp(path))
-                        {
-                            _emulationContext.Dispose();
-
-                            return false;
-                        }
-                        break;
-                    default:
-                        if (isFirmwareTitle) {
-                            Logger.Info?.Print(LogClass.Application, "Loading as Firmware Title (NCA).");
-
-                            if (!_emulationContext.LoadNca(path))
-                            {
-                                _emulationContext.Dispose();
-
-                                return false;
-                            }
-                        }
-                        else {
-                            Logger.Info?.Print(LogClass.Application, "Loading as Homebrew.");
-                            try
-                            {
-                                if (!_emulationContext.LoadProgram(path))
-                                {
-                                    _emulationContext.Dispose();
-
-                                    return false;
-                                }
-                            }
-                            catch (ArgumentOutOfRangeException)
-                            {
-                                Logger.Error?.Print(LogClass.Application, "The specified file is not supported by Ryujinx.");
-
-                                _emulationContext.Dispose();
-
-                                return false;
-                            }
-                        }
-                        break;
-                }
-            }
-            else
-            {
-                Logger.Warning?.Print(LogClass.Application, $"Couldn't load '{options.InputPath}'. Please specify a valid XCI/NCA/NSP/PFS0/NRO file.");
-
-                _emulationContext.Dispose();
-
-                return false;
+                CleanupFailedLoad();
+                throw;
             }
 
             SetupProgressHandler();

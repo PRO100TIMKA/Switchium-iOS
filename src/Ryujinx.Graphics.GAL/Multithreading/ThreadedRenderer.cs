@@ -31,7 +31,7 @@ namespace Ryujinx.Graphics.GAL.Multithreading
         private readonly IRenderer _baseRenderer;
         private Thread _gpuThread;
         private Thread _backendThread;
-        private bool _running;
+        private volatile bool _running;
 
         private readonly AutoResetEvent _frameComplete = new(true);
 
@@ -551,9 +551,14 @@ namespace Ryujinx.Graphics.GAL.Multithreading
             // an already running ProcessQueue() before the backend renderer is released.
             Programs.Stop();
 
-            if (_gpuThread != null && _gpuThread.IsAlive)
+            if (_gpuThread != null && _gpuThread.IsAlive && Thread.CurrentThread != _gpuThread)
             {
                 _gpuThread.Join();
+            }
+
+            if (_backendThread != null && _backendThread.IsAlive && Thread.CurrentThread != _backendThread)
+            {
+                _backendThread.Join();
             }
 
             // Dispose the renderer.

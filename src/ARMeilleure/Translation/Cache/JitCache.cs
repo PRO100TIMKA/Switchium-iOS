@@ -65,7 +65,7 @@ namespace ARMeilleure.Translation.Cache
                     _jitCacheInvalidator = new JitCacheInvalidation(allocator);
                 }
 
-                _cacheAllocator = new CacheMemoryAllocator(CacheSize);
+                _cacheAllocator = new CacheMemoryAllocator(OperatingSystem.IsIOS() ? CacheSizeIOS : CacheSize);
 
                 if (OperatingSystem.IsWindows())
                 {

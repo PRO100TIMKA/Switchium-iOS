@@ -439,40 +439,52 @@ namespace Ryujinx.HLE.FileSystem
                 Directory.Delete(temporaryDirectory, true);
             }
 
-            if (Directory.Exists(firmwareSource))
+            try
             {
-                InstallFromDirectory(firmwareSource, temporaryDirectory);
+                if (Directory.Exists(firmwareSource))
+                {
+                    InstallFromDirectory(firmwareSource, temporaryDirectory);
+                    FinishInstallation(temporaryDirectory, registeredDirectory);
+
+                    return;
+                }
+
+                if (!File.Exists(firmwareSource))
+                {
+                    throw new FileNotFoundException("Firmware file does not exist.");
+                }
+
+                FileInfo info = new(firmwareSource);
+
+                using FileStream file = File.OpenRead(firmwareSource);
+
+                switch (info.Extension.ToLowerInvariant())
+                {
+                    case ".zip":
+                        using (ZipArchive archive = ZipFile.OpenRead(firmwareSource))
+                        {
+                            InstallFromZip(archive, temporaryDirectory);
+                        }
+                        break;
+                    case ".xci":
+                        Xci xci = new(_virtualFileSystem.KeySet, file.AsStorage());
+                        InstallFromCart(xci, temporaryDirectory);
+                        break;
+                    default:
+                        throw new InvalidFirmwarePackageException("Input file is not a valid firmware package");
+                }
+
                 FinishInstallation(temporaryDirectory, registeredDirectory);
-
-                return;
             }
-
-            if (!File.Exists(firmwareSource))
+            catch
             {
-                throw new FileNotFoundException("Firmware file does not exist.");
+                if (Directory.Exists(temporaryDirectory))
+                {
+                    try { Directory.Delete(temporaryDirectory, true); } catch { }
+                }
+
+                throw;
             }
-
-            FileInfo info = new(firmwareSource);
-
-            using FileStream file = File.OpenRead(firmwareSource);
-
-            switch (info.Extension)
-            {
-                case ".zip":
-                    using (ZipArchive archive = ZipFile.OpenRead(firmwareSource))
-                    {
-                        InstallFromZip(archive, temporaryDirectory);
-                    }
-                    break;
-                case ".xci":
-                    Xci xci = new(_virtualFileSystem.KeySet, file.AsStorage());
-                    InstallFromCart(xci, temporaryDirectory);
-                    break;
-                default:
-                    throw new InvalidFirmwarePackageException("Input file is not a valid firmware package");
-            }
-
-            FinishInstallation(temporaryDirectory, registeredDirectory);
         }
 
         private void FinishInstallation(string temporaryDirectory, string registeredDirectory)
@@ -516,32 +528,70 @@ namespace Ryujinx.HLE.FileSystem
             }
         }
 
+        private static bool IsSafeFirmwareZipNcaEntry(string rawEntryName, out string normalizedName)
+        {
+            normalizedName = rawEntryName.Replace('\\', '/');
+
+            if (string.IsNullOrEmpty(normalizedName) || normalizedName.StartsWith('/') || normalizedName.Contains(".."))
+            {
+                return false;
+            }
+
+            string[] parts = normalizedName.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            foreach (string part in parts)
+            {
+                if (part.Equals("__MACOSX", StringComparison.OrdinalIgnoreCase) || part.StartsWith("._", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return normalizedName.EndsWith(".nca", StringComparison.OrdinalIgnoreCase) ||
+                   normalizedName.EndsWith(".nca/00", StringComparison.OrdinalIgnoreCase);
+        }
+
         private static void InstallFromZip(ZipArchive archive, string temporaryDirectory)
         {
+            string fullTempRoot = Path.GetFullPath(temporaryDirectory);
+
             foreach (var entry in archive.Entries)
             {
-                if (entry.FullName.EndsWith(".nca") || entry.FullName.EndsWith(".nca/00"))
+                if (!IsSafeFirmwareZipNcaEntry(entry.FullName, out string normalizedName))
                 {
-                    // Clean up the name and get the NcaId
+                    continue;
+                }
 
-                    string[] pathComponents = entry.FullName.Replace(".cnmt", "").Split('/');
+                // Clean up the name and get the NcaId
+                string[] pathComponents = normalizedName.Replace(".cnmt", "", StringComparison.OrdinalIgnoreCase).Split('/', StringSplitOptions.RemoveEmptyEntries);
+                if (pathComponents.Length == 0)
+                {
+                    continue;
+                }
 
-                    string ncaId = pathComponents[^1];
+                string ncaId = pathComponents[^1];
 
-                    // If this is a fragmented nca, we need to get the previous element.GetZip
-                    if (ncaId.Equals("00"))
+                // If this is a fragmented nca, we need to get the previous element.
+                if (ncaId.Equals("00", StringComparison.Ordinal))
+                {
+                    if (pathComponents.Length < 2)
                     {
-                        ncaId = pathComponents[^2];
+                        continue;
                     }
 
-                    if (ncaId.Contains(".nca"))
+                    ncaId = pathComponents[^2];
+                }
+
+                if (ncaId.EndsWith(".nca", StringComparison.OrdinalIgnoreCase) && !ncaId.Contains(".."))
+                {
+                    string newPath = Path.GetFullPath(Path.Combine(fullTempRoot, ncaId));
+                    if (!newPath.StartsWith(fullTempRoot + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                     {
-                        string newPath = Path.Combine(temporaryDirectory, ncaId);
-
-                        Directory.CreateDirectory(newPath);
-
-                        entry.ExtractToFile(Path.Combine(newPath, "00"));
+                        throw new InvalidFirmwarePackageException($"Unsafe firmware archive entry path: {entry.FullName}");
                     }
+
+                    Directory.CreateDirectory(newPath);
+
+                    entry.ExtractToFile(Path.Combine(newPath, "00"), overwrite: true);
                 }
             }
         }
@@ -609,7 +659,7 @@ namespace Ryujinx.HLE.FileSystem
 
             using FileStream file = File.OpenRead(firmwarePackage);
 
-            switch (info.Extension)
+            switch (info.Extension.ToLowerInvariant())
             {
                 case ".zip":
                     using (ZipArchive archive = ZipFile.OpenRead(firmwarePackage))
@@ -644,7 +694,7 @@ namespace Ryujinx.HLE.FileSystem
 
                 foreach (var entry in archive.Entries)
                 {
-                    if (entry.FullName.EndsWith(".nca") || entry.FullName.EndsWith(".nca/00"))
+                    if (IsSafeFirmwareZipNcaEntry(entry.FullName, out _))
                     {
                         using Stream ncaStream = GetZipStream(entry);
                         IStorage storage = ncaStream.AsStorage();
@@ -749,23 +799,11 @@ namespace Ryujinx.HLE.FileSystem
                             {
                                 var meta = new Cnmt(metaFile.Get.AsStream());
 
-                                IStorage contentStorage = contentNcaStream.AsStorage();
-                                if (contentStorage.GetSize(out long size).IsSuccess())
+                                contentNcaStream.Position = 0;
+                                byte[] hashBytes = System.Security.Cryptography.SHA256.HashData(contentNcaStream);
+                                if (LibHac.Common.Utilities.ArraysEqual(hashBytes, meta.ContentEntries[0].Hash))
                                 {
-                                    byte[] contentData = new byte[size];
-
-                                    Span<byte> content = new(contentData);
-
-                                    contentStorage.Read(0, content);
-
-                                    Span<byte> hash = new(new byte[32]);
-
-                                    LibHac.Crypto.Sha256.GenerateSha256Hash(content, hash);
-
-                                    if (LibHac.Common.Utilities.ArraysEqual(hash.ToArray(), meta.ContentEntries[0].Hash))
-                                    {
-                                        updateNcas.Remove(metaEntry.TitleId);
-                                    }
+                                    updateNcas.Remove(metaEntry.TitleId);
                                 }
                             }
                         }
