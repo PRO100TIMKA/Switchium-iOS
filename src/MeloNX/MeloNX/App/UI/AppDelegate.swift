@@ -179,7 +179,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             default: SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled
         ).value
         let selectedTrack = NativeSettingsManager.shared.backgroundMusic("").value
-        let playRandom = NativeSettingsManager.shared.playRandom.value
+        let playRandom = NativeSettingsManager.shared.playRandom(false).value
 
         return SwitchiumAudioLifecycleSnapshot(
             appState: state,
