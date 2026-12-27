@@ -903,7 +903,9 @@ namespace Ryujinx.Headless.SDL2
         }
 
         [UnmanagedCallersOnly(EntryPoint = "stop_emulation")]
-        public static void StopEmulation()
+        public static void StopEmulation() => StopEmulationInternal();
+
+        private static void StopEmulationInternal()
         {
             // Exit waits for the render thread and disposes shared input state, so make
             // repeated calls from SwiftUI view lifecycle events harmless.
@@ -1859,8 +1861,8 @@ namespace Ryujinx.Headless.SDL2
             ActiveCpuEngineState.ClearFault();
             ActiveCpuEngineState.RequestEmulationAbort = _ =>
             {
-                // Dispatch StopEmulation off the faulting guest thread so Exit() can unwind cleanly.
-                ThreadPool.QueueUserWorkItem(_ => StopEmulation());
+                // Dispatch StopEmulationInternal off the faulting guest thread so Exit() can unwind cleanly.
+                ThreadPool.QueueUserWorkItem(_ => StopEmulationInternal());
             };
 
             if (Interlocked.Exchange(ref _unhandledExceptionRegistered, 1) == 0)
