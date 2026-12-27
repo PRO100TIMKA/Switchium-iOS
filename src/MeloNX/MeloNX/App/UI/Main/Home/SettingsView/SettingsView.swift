@@ -843,8 +843,16 @@ struct SettingsViewNew: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Label("JIT-less Mode (Interpreter)", systemImage: "cpu")
                         .font(.headline)
-                    LabeledContent("Memory Manager Mode", value: "SoftwarePageTable")
-                    LabeledContent("PTC", value: "Off")
+                    HStack {
+                        Text("Memory Manager Mode")
+                        Spacer()
+                        Text("SoftwarePageTable").foregroundColor(.secondary)
+                    }
+                    HStack {
+                        Text("PTC")
+                        Spacer()
+                        Text("Off").foregroundColor(.secondary)
+                    }
                 }
             }
         } else {
