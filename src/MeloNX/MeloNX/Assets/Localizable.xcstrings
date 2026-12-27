@@ -5544,6 +5544,16 @@
           }
         }
       }
+    },
+    "Back to Library": {
+      "localizations": {
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Назад в библиотеку"
+          }
+        }
+      }
     }
   },
   "version": "1.1"

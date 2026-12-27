@@ -105,12 +105,15 @@ jobs:
           path: build/SourcePackages
           key: spm-${{ runner.os }}-${{ hashFiles('src/MeloNX/MeloNX.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
-      - name: Toolchain info
+      - name: Toolchain info & disk space
         run: |
           sw_vers
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
           dotnet --info | head -n 20
+          df -h
+          plutil -lint src/MeloNX/MeloNX/Info.plist
+          plutil -lint src/MeloNX/MeloNX/PrivacyInfo.xcprivacy
 
       - name: Run Swift safety & sanitizer unit tests
         run: |
@@ -124,11 +127,11 @@ jobs:
             -o build/switchium-swift-tests
           ./build/switchium-swift-tests
 
-      - name: Run .NET HLE unit tests (SoftwareKeyboard)
+      - name: Run .NET HLE unit tests (SoftwareKeyboard & ILibraryAppletAccessor 0x5A)
         run: |
           set -euo pipefail
           dotnet test src/Ryujinx.Tests/Ryujinx.Tests.csproj -c Release \
-            --filter "FullyQualifiedName~SoftwareKeyboardTests" \
+            --filter "FullyQualifiedName~SoftwareKeyboardTests|FullyQualifiedName~ILibraryAppletAccessorDispatchTests" \
             --logger "console;verbosity=normal"
 
       - name: Install ldid (embeds entitlements into the unsigned build)
@@ -167,7 +170,7 @@ jobs:
           fi
           lipo -info "$SRC" | tee /dev/stderr | grep -q arm64 || { echo "::error::core is not arm64"; exit 1; }
           [ "$(stat -f%z "$SRC")" -gt 10000000 ] || { echo "::error::core dylib is suspiciously small"; exit 1; }
-          for sym in meliora_memory_configure meliora_memory_report meliora_memory_trim meliora_tex_cache_bytes meliora_save_caches meliora_telemetry_request_flush; do
+          for sym in meliora_memory_configure meliora_memory_report meliora_memory_trim meliora_tex_cache_bytes meliora_save_caches meliora_telemetry_request_flush switchium_last_firmware_error; do
             nm -gU "$SRC" | grep -q " _${sym}\$" || { echo "::error::core does not export $sym"; exit 1; }
           done
           cp "$SRC" "$DYLIB_DIR/Ryujinx.Headless.SDL2.dylib"
@@ -261,8 +264,11 @@ jobs:
               || { echo "::error::Missing .nsp CFBundleDocumentTypes"; exit 1; }
             plutil -convert xml1 -o - "$app/Info.plist" | grep -q 'com.nintendo.switch-cartridge' \
               || { echo "::error::Missing .xci CFBundleDocumentTypes"; exit 1; }
+            plutil -lint "$app/Info.plist"
             plutil -convert xml1 -o - "$app/Info.plist" | grep -q 'org.switchium.nintendo-switch.nro' \
               || { echo "::error::Missing .nro CFBundleDocumentTypes"; exit 1; }
+            [ -f "$app/PrivacyInfo.xcprivacy" ] || { echo "::error::Missing PrivacyInfo.xcprivacy in IPA"; exit 1; }
+            plutil -lint "$app/PrivacyInfo.xcprivacy"
 
             # Confirm zero leaked keys/firmware/ROMs inside IPA
             LEAK="$(find "$app" -type f \( -iname '*.keys' -o -iname '*.nca' -o -iname '*.nsp' -o -iname '*.nsz' -o -iname '*.xci' \) -print)"

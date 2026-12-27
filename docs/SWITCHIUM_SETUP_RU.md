@@ -10,6 +10,11 @@
 - **Прозрачная проверка сертификата в `SetupView`**: вместо старого баннера показывается фактический статус прав подписи и разница между личным Development-сертификатом (`get-task-allow`) и Distribution-сертификатом.
 - **Полная русская и английская локализация (`Localizable.xcstrings`)**, выбор темы оформления (**System / Light / Dark / OLED Dark** с контрастом WCAG AA ≥ 4.5:1), безопасная обработка Liquid Glass на iOS 26+ и `AVAudioSession` (`.playback` + восстановление после прерываний).
 - **Бэкпорт `ContentManager` (`TryAdd`)** из актуального `Ryubing` для предотвращения падений на пакетах прошивки с дублирующимися записями `TitleId`.
+- **Устранение крашей, утечек памяти и дедлоков ядра/iOS (аудит стабильности):**
+  - Корректное освобождение GPU-контекста (`DisposeGpu()`) и потоков `ThreadedRenderer` при выходе из игры (устранена утечка сотен МБ–2+ ГБ памяти MoltenVK/Vulkan между запусками, без двойного `vkDestroySurfaceKHR`).
+  - Синхронизированная пауза GPU/Metal при сворачивании и блокировке экрана (`SetPaused` + дренаж очереди без остановки компилятора шейдеров) и разблокировка `_pauseEvent` при выходе (без дедлока и background Metal краша).
+  - Защита `BufferHolder.GetData` (`TryIncrementReferenceCount` + `finally` для `ReaderWriterLockSlim`), guard в `DisplayErrorAppletDialog` на iOS, исправление `GetGameInfo` (ExeFS `main.npdm`, границы `.nro`, hex `SaveDataOwnerId`, закрытие `FileHandle`/NSP-потоков) и `ContentManager` (устранение двойной буферизации SHA-256, защита от `..`, `__MACOSX/`, очистка `temp/`, немедленный вывод ошибок `MissingKeyException`).
+  - Кнопка **«Назад в библиотеку»** в `JITPopover`, проверка готовности JIT в `LaunchGameHandler`, отказ от `[unowned self]` при отключении геймпадов, потокобезопасные `Alerts` / `RumbleController` / `ControllerManager` / `BaseController+Motion`, восстановление `AVAudioSession` при подключении/отключении AirPods и добавлен **`PrivacyInfo.xcprivacy`**.
 - **`Info.plist`**: `CADisableMinimumFrameDurationOnPhone = true` (120 Hz ProMotion), `UIFileSharingEnabled = true`, `LSSupportsOpeningDocumentsInPlace = true`, `CFBundleDocumentTypes` для `.nsp`, `.xci`, `.nro`.
 
 ## Сводка аудита локальных наработок и ориентиров
