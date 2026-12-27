@@ -210,6 +210,9 @@ namespace Ryujinx.Headless.SDL2
         [Option("memory-manager-mode", Required = false, Default = MemoryManagerMode.HostMappedUnsafe, HelpText = "The selected memory manager mode.")]
         public MemoryManagerMode MemoryManagerMode { get; set; }
 
+        [Option("cpu-mode", Required = false, Default = CpuExecutionMode.Auto, HelpText = "Selects CPU execution backend (Auto, Jit, or Interpreter).")]
+        public CpuExecutionMode CpuMode { get; set; }
+
         [Option("audio-volume", Required = false, Default = 1.0f, HelpText = "The audio level (0 to 1).")]
         public float AudioVolume { get; set; }
 

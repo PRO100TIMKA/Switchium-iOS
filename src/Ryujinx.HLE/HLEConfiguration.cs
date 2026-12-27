@@ -155,6 +155,11 @@ namespace Ryujinx.HLE
         public readonly bool UseHypervisor;
 
         /// <summary>
+        /// Controls guest CPU execution backend (Auto, Jit, or JIT-less Interpreter).
+        /// </summary>
+        public CpuExecutionMode CpuExecutionMode { get; set; }
+
+        /// <summary>
         /// Multiplayer LAN Interface ID (device GUID)
         /// </summary>
         public string MultiplayerLanInterfaceId { get; set; }
@@ -194,7 +199,8 @@ namespace Ryujinx.HLE
                                 float audioVolume,
                                 bool useHypervisor,
                                 string multiplayerLanInterfaceId,
-                                MultiplayerMode multiplayerMode)
+                                MultiplayerMode multiplayerMode,
+                                CpuExecutionMode cpuExecutionMode = CpuExecutionMode.Auto)
         {
             VirtualFileSystem = virtualFileSystem;
             LibHacHorizonManager = libHacHorizonManager;
@@ -222,6 +228,7 @@ namespace Ryujinx.HLE
             UseHypervisor = useHypervisor;
             MultiplayerLanInterfaceId = multiplayerLanInterfaceId;
             MultiplayerMode = multiplayerMode;
+            CpuExecutionMode = cpuExecutionMode;
         }
     }
 }

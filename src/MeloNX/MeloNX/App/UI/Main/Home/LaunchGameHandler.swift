@@ -35,10 +35,28 @@ class LaunchGameHandler: ObservableObject {
     private var hasJITEntitlement: Bool {
         ProcessInfo.processInfo.isiOSAppOnMac ? true : checkAppEntitlement(Self.jitEntitlement)
     }
+
+    var selectedCpuMode: SwitchiumCpuModeSelection {
+        let raw = UserDefaults.standard.string(forKey: SwitchiumCpuModeSelection.storageKey)
+            ?? SwitchiumCpuModeSelection.auto.rawValue
+        return SwitchiumCpuModeSelection(rawValue: raw) ?? .auto
+    }
+
+    func resolveCpuMode() -> SwitchiumCpuModeResolution {
+        SwitchiumCpuModePolicy.resolve(
+            selection: selectedCpuMode,
+            isMacHost: ProcessInfo.processInfo.isiOSAppOnMac,
+            hasGetTaskAllow: checkAppEntitlement("get-task-allow"),
+            hasDynamicCodesigning: checkAppEntitlement("dynamic-codesigning"),
+            isJITActive: ryujinx.jitenabled,
+            ignoreJITFlag: nativeSettings.ignoreJIT.value
+        )
+    }
     
     var isGameReady: Bool {
-        currentGame != nil
-            && (nativeSettings.ignoreJIT.value ? true : ryujinx.jitenabled)
+        let resolution = resolveCpuMode()
+        return currentGame != nil
+            && !resolution.requiresStikDebugAttach
             && (nativeSettings.showProfileonGame.value ? profileSelected : true)
     }
     
@@ -51,17 +69,18 @@ class LaunchGameHandler: ObservableObject {
     }
     
     var shouldShowPopover: Bool {
-        currentGame != nil
-            && ryujinx.jitenabled
+        let resolution = resolveCpuMode()
+        return currentGame != nil
+            && !resolution.requiresStikDebugAttach
             && !profileSelected
             && nativeSettings.showProfileonGame.value
             && hasJITEntitlement
     }
     
     var shouldCheckJIT: Bool {
-        currentGame != nil
-            && !ryujinx.jitenabled
-            && !(nativeSettings.ignoreJIT.value as Bool)
+        let resolution = resolveCpuMode()
+        return currentGame != nil
+            && resolution.requiresStikDebugAttach
             && hasJITEntitlement
     }
     
@@ -70,6 +89,11 @@ class LaunchGameHandler: ObservableObject {
     func enableJIT() {
         ryujinx.checkForJIT()
         print("Has TXM? \(ProcessInfo.processInfo.hasTXM)")
+
+        let resolution = resolveCpuMode()
+        if resolution.isInterpreter {
+            return
+        }
         
         if !ryujinx.jitenabled {
             if nativeSettings.useTrollStore.value {
@@ -87,22 +111,33 @@ class LaunchGameHandler: ObservableObject {
     }
     
     func startGame() {
-        enableJIT()
-        
-        // enableJIT hands off to TrollStore/StikJIT and relaunches the app with
-        // `gametorun` set. Trying to start emulation on this pass would run
-        // without a JIT, so bail out and wait for the relaunch.
-        if !ryujinx.jitenabled, !(nativeSettings.ignoreJIT.value as Bool), !gametorun.isEmpty {
+        ryujinx.checkForJIT()
+        let resolution = resolveCpuMode()
+
+        if let blocked = resolution.blockedErrorMessage {
+            self.currentGame = nil
+            self.startError = blocked
             return
+        }
+
+        if !resolution.isInterpreter {
+            enableJIT()
+
+            // enableJIT hands off to TrollStore/StikJIT and relaunches the app with
+            // `gametorun` set. Trying to start emulation on this pass would run
+            // without a JIT, so bail out and wait for the relaunch.
+            if !ryujinx.jitenabled, !(nativeSettings.ignoreJIT.value as Bool), !gametorun.isEmpty {
+                return
+            }
         }
         
         guard let currentGame else { return }
 
-        let jitReady = configureEnvironmentVariables()
-        if !jitReady && !nativeSettings.ignoreJIT.value && !ProcessInfo.processInfo.isiOSAppOnMac {
+        let jitReady = configureEnvironmentVariables(resolution: resolution)
+        if !resolution.isInterpreter && !jitReady && !nativeSettings.ignoreJIT.value && !ProcessInfo.processInfo.isiOSAppOnMac {
             let titleName = currentGame.titleName
             self.currentGame = nil
-            self.startError = "JIT is not active for '\(titleName)'. Enable LocalDevVPN, attach Switchium in StikDebug (TXM BreakpointJIT), and try again."
+            self.startError = "JIT is not active for '\(titleName)'. Enable LocalDevVPN, attach Switchium in StikDebug (TXM BreakpointJIT), or switch CPU Mode to Auto / JIT-less (Interpreter)."
             return
         }
 
@@ -116,6 +151,7 @@ class LaunchGameHandler: ObservableObject {
         
         controllerManager.registerControllerTypeForMatchingControllers()
         config.gamepath = currentGame.fileURL.path
+        config.resolvedCpuMode = resolution.backend.rawValue
         config.inputids = Array(Set(controllerManager.selectedControllers))
         
         if config.inputids.isEmpty {
@@ -136,7 +172,7 @@ class LaunchGameHandler: ObservableObject {
     }
     
     @discardableResult
-    private func configureEnvironmentVariables() -> Bool {
+    private func configureEnvironmentVariables(resolution: SwitchiumCpuModeResolution) -> Bool {
         // Meliora experimental toggles (UserDefaults); also applied in
         // MeloNXApp.setupEnvironment() before MoltenVK first initializes.
         let threadQoS = UserDefaults.standard.object(forKey: "melioraThreadQoS") as? Bool ?? true
@@ -158,26 +194,37 @@ class LaunchGameHandler: ObservableObject {
         let mvkCompression = UserDefaults.standard.bool(forKey: "melioraMvkShaderCompression")
         setenv("MVK_CONFIG_SHADER_COMPRESSION_ALGORITHM", mvkCompression ? "4" : "0", 1)
 
-        let useDualMappedJIT: Bool
-        if #available(iOS 19, *) {
-            useDualMappedJIT = nativeSettings.setting(forKey: "DUAL_MAPPED_JIT", default: true).value
-        } else {
-            useDualMappedJIT = nativeSettings.setting(forKey: "DUAL_MAPPED_JIT", default: false).value
-        }
-        
         var jitReady = true
-        if useDualMappedJIT {
-            setenv("DUAL_MAPPED_JIT", "1", 1)
-            if checkDebugged() || checkAppEntitlement("dynamic-codesigning") || ProcessInfo.processInfo.isiOSAppOnMac {
-                Self.succeededJIT = RyujinxBridge.initialize_dualmapped()
-                jitReady = Self.succeededJIT
-            } else {
-                Self.succeededJIT = false
-                jitReady = false
-            }
-        } else {
+        if resolution.isInterpreter {
+            // Strict JIT-less path: never touch dual-mapped executable regions or PROT_EXEC.
             setenv("DUAL_MAPPED_JIT", "0", 1)
-            jitReady = isJITEnabled()
+            setenv("SWITCHIUM_CPU_MODE", "interpreter", 1)
+            Self.succeededJIT = false
+            jitReady = false
+        } else {
+            setenv("SWITCHIUM_CPU_MODE", "jit", 1)
+            let useDualMappedJIT: Bool
+            if #available(iOS 19, *) {
+                useDualMappedJIT = resolution.shouldInitializeDualMappedJIT
+                    && nativeSettings.setting(forKey: "DUAL_MAPPED_JIT", default: true).value
+            } else {
+                useDualMappedJIT = resolution.shouldInitializeDualMappedJIT
+                    && nativeSettings.setting(forKey: "DUAL_MAPPED_JIT", default: false).value
+            }
+
+            if useDualMappedJIT {
+                setenv("DUAL_MAPPED_JIT", "1", 1)
+                if checkDebugged() || checkAppEntitlement("dynamic-codesigning") || ProcessInfo.processInfo.isiOSAppOnMac {
+                    Self.succeededJIT = RyujinxBridge.initialize_dualmapped()
+                    jitReady = Self.succeededJIT
+                } else {
+                    Self.succeededJIT = false
+                    jitReady = false
+                }
+            } else {
+                setenv("DUAL_MAPPED_JIT", "0", 1)
+                jitReady = isJITEnabled()
+            }
         }
         
         guard let device = MTLCreateSystemDefaultDevice() else {

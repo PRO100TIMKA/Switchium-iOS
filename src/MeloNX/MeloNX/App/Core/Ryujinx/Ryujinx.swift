@@ -75,6 +75,7 @@ class Ryujinx : ObservableObject {
     public class Arguments : Observable, Codable, Equatable {
         @IgnoreCoding var gamepath: String = ""
         @IgnoreCoding var inputids: [String] = []
+        @IgnoreCoding var resolvedCpuMode: String = "Auto"
         var resscale: Double = 1.0
         var debuglogs: Bool = false
         var tracelogs: Bool = false
@@ -459,7 +460,11 @@ class Ryujinx : ObservableObject {
         args.append("--graphics-backend")
         args.append("Vulkan")
         
-        args.append(contentsOf: ["--memory-manager-mode", config.memoryManagerMode])
+        let effectiveMemoryMode = (config.resolvedCpuMode == "Interpreter")
+            ? "SoftwarePageTable"
+            : config.memoryManagerMode
+        args.append(contentsOf: ["--memory-manager-mode", effectiveMemoryMode])
+        args.append(contentsOf: ["--cpu-mode", config.resolvedCpuMode])
         
         args.append(contentsOf: ["--exclusive-fullscreen", String(true)])
         if self.aspectRatio == .stretched {
@@ -509,7 +514,7 @@ class Ryujinx : ObservableObject {
             args.append("--correct-controller")
         }
         
-        if config.disablePTC {
+        if config.disablePTC || config.resolvedCpuMode == "Interpreter" {
             args.append("--disable-ptc")
         }
         

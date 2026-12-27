@@ -63,6 +63,7 @@ struct SettingsViewNew: View {
     @AppStorage("melioraTarget30") private var melioraTarget30: Bool = false
     @AppStorage("melioraSmooth") private var melioraSmooth: Bool = false
     @AppStorage("melioraMvkShaderCompression") private var melioraMvkShaderCompression: Bool = false
+    @AppStorage("switchiumCpuExecutionMode") private var cpuExecutionModeRaw: String = SwitchiumCpuModeSelection.auto.rawValue
     
     private var filteredMemoryModes: [(String, String)] {
         guard !searchText.isEmpty else { return memoryManagerModes }
@@ -294,28 +295,27 @@ struct SettingsViewNew: View {
     
     
     private var jitStatusIndicator: some View {
-        HStack {
+        let hasAttach = checkAppEntitlement("get-task-allow")
+            || checkAppEntitlement("com.apple.security.cs.allow-jit")
+            || checkAppEntitlement("dynamic-codesigning")
+
+        return HStack {
             Circle()
-                .fill(ryujinx.jitenabled ? Color.green : Color.red)
+                .fill(ryujinx.jitenabled ? Color.green : (hasAttach ? Color.orange : SwitchiumTheme.warning(for: colorScheme)))
                 .frame(width: 12, height: 12)
             
             if ProcessInfo.processInfo.isiOSAppOnMac && !checkAppEntitlement("get-task-allow") {
                 Text("JIT Enabled (macOS)")
                     .font(.subheadline.weight(.medium))
-                    .foregroundColor(ryujinx.jitenabled ? .green : .red)
+                    .foregroundColor(ryujinx.jitenabled ? .green : .orange)
+            } else if !hasAttach && !ryujinx.jitenabled {
+                Text("JIT-less Mode (Interpreter)")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(SwitchiumTheme.warning(for: colorScheme))
             } else {
-                if !checkAppEntitlement("get-task-allow") &&
-                    !checkAppEntitlement("com.apple.security.cs.allow-jit") &&
-                    !checkAppEntitlement("dynamic-codesigning") &&
-                    !ryujinx.jitenabled {
-                    Text("No JIT Support. (no get-task-allow)")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(.red)
-                } else {
-                    Text(ryujinx.jitenabled ? "JIT Enabled" : "JIT Not Acquired")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(ryujinx.jitenabled ? .green : .red)
-                }
+                Text(ryujinx.jitenabled ? "JIT Enabled" : "JIT Not Acquired (Auto → Interpreter)")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundColor(ryujinx.jitenabled ? .green : .orange)
             }
         }
     }
@@ -840,6 +840,28 @@ struct SettingsViewNew: View {
                 Text("CPU Configuration")
                     .font(.headline)
                     .foregroundColor(.primary)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("CPU Execution Mode")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+
+                    Picker(selection: $cpuExecutionModeRaw) {
+                        ForEach(SwitchiumCpuModeSelection.allCases) { mode in
+                            Text(mode.displayName).tag(mode.rawValue)
+                        }
+                    } label: {
+                        EmptyView()
+                    }
+                    .pickerStyle(.segmented)
+
+                    Text("Auto uses JIT when get-task-allow + StikDebug are active, and automatically falls back to the JIT-less Interpreter (homebrew, 2D/indie, light titles) on Distribution certificates. Heavy 3D titles like Zelda (30–60 FPS) require JIT.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Divider()
                 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Memory Manager Mode")

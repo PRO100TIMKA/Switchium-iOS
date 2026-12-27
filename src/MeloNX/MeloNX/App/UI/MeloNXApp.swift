@@ -143,32 +143,44 @@ struct MeloNXApp: View {
 
         RyujinxBridge.initialize()
         
-        let cool: Bool
-        if #available(iOS 19, *) {
-            if ProcessInfo.processInfo.hasTXM {
-                NativeSettingsManager.shared.setting(forKey: "DUAL_MAPPED_JIT", default: true).value = true
+        let canAttachJIT = ProcessInfo.processInfo.isiOSAppOnMac
+            || checkAppEntitlement("get-task-allow")
+            || checkAppEntitlement("dynamic-codesigning")
+
+        if canAttachJIT {
+            let cool: Bool
+            if #available(iOS 19, *) {
+                if ProcessInfo.processInfo.hasTXM {
+                    NativeSettingsManager.shared.setting(forKey: "DUAL_MAPPED_JIT", default: true).value = true
+                }
+                
+                cool = NativeSettingsManager.shared.setting(forKey: "DUAL_MAPPED_JIT", default: true).value
+            } else {
+                cool = NativeSettingsManager.shared.setting(forKey: "DUAL_MAPPED_JIT", default: false).value
             }
             
-            cool = NativeSettingsManager.shared.setting(forKey: "DUAL_MAPPED_JIT", default: true).value
-        } else {
-            cool = NativeSettingsManager.shared.setting(forKey: "DUAL_MAPPED_JIT", default: false).value
-        }
-        
-        JIT26BreakpointHandler()
-        
-        if cool {
-            EnvironmentVariable(string: "DUAL_MAPPED_JIT", value: "1").set()
-            // The dual-mapped JIT region can only be allocated while a debugger
-            // (StikDebug) is attached. At cold start it usually is not yet, so
-            // defer allocation to the launch path (LaunchGameHandler), which
-            // runs after JIT has been enabled.
-            if checkDebugged() {
-                LaunchGameHandler.succeededJIT = RyujinxBridge.initialize_dualmapped()
+            JIT26BreakpointHandler()
+            
+            if cool {
+                EnvironmentVariable(string: "DUAL_MAPPED_JIT", value: "1").set()
+                // The dual-mapped JIT region can only be allocated while a debugger
+                // (StikDebug) is attached. At cold start it usually is not yet, so
+                // defer allocation to the launch path (LaunchGameHandler), which
+                // runs after JIT has been enabled.
+                if checkDebugged() {
+                    LaunchGameHandler.succeededJIT = RyujinxBridge.initialize_dualmapped()
+                } else {
+                    LaunchGameHandler.succeededJIT = false
+                }
             } else {
-                LaunchGameHandler.succeededJIT = false
+                EnvironmentVariable(string: "DUAL_MAPPED_JIT", value: "0").set()
             }
         } else {
+            // Distribution signing profile without get-task-allow: never touch
+            // BreakpointJIT, dual-mapped executable regions, or MAP_JIT.
             EnvironmentVariable(string: "DUAL_MAPPED_JIT", value: "0").set()
+            EnvironmentVariable(string: "SWITCHIUM_CPU_MODE", value: "interpreter").set()
+            LaunchGameHandler.succeededJIT = false
         }
     }
 }

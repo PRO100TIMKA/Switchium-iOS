@@ -14,6 +14,7 @@ using Ryujinx.Common.Logging.Targets;
 using Ryujinx.Common.SystemInterop;
 using Ryujinx.Common.Utilities;
 using Ryujinx.Cpu;
+using Ryujinx.Cpu.Interpreter;
 using Ryujinx.Graphics.GAL;
 using Ryujinx.Graphics.GAL.Multithreading;
 using Ryujinx.Graphics.Gpu;
@@ -848,6 +849,12 @@ namespace Ryujinx.Headless.SDL2
         public static void SetAudioPausedNative(bool shouldPause)
         {
             _audioDriver?.SetAudioPaused(shouldPause);
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "switchium_active_cpu_mode")]
+        public static int GetActiveCpuModeNative()
+        {
+            return (int)ActiveCpuEngineState.Current;
         }
 
         [UnmanagedCallersOnly(EntryPoint = "pause_emulation")]
@@ -2009,6 +2016,10 @@ namespace Ryujinx.Headless.SDL2
             SDL2HardwareDeviceDriver audioDriver = new();
             _audioDriver = audioDriver;
 
+            MemoryManagerMode effectiveMemoryMode = options.CpuMode == CpuExecutionMode.Interpreter
+                ? MemoryManagerMode.SoftwarePageTable
+                : options.MemoryManagerMode;
+
             HLEConfiguration configuration = new(_virtualFileSystem,
                 _libHacHorizonManager,
                 _contentManager,
@@ -2022,19 +2033,20 @@ namespace Ryujinx.Headless.SDL2
                 options.SystemRegion,
                 !options.DisableVSync,
                 !options.DisableDockedMode,
-                !options.DisablePTC,
+                !options.DisablePTC && options.CpuMode != CpuExecutionMode.Interpreter,
                 options.EnableInternetAccess,
                 !options.DisableFsIntegrityChecks ? IntegrityCheckLevel.ErrorOnInvalid : IntegrityCheckLevel.None,
                 options.FsGlobalAccessLogMode,
                 options.SystemTimeOffset,
                 options.SystemTimeZone,
-                options.MemoryManagerMode,
+                effectiveMemoryMode,
                 options.IgnoreMissingServices,
                 options.AspectRatio,
                 options.AudioVolume,
                 AppleHV,
                 options.MultiplayerLanInterfaceId,
-                options.ldnMitm ? MultiplayerMode.LdnMitm : MultiplayerMode.Disabled);
+                options.ldnMitm ? MultiplayerMode.LdnMitm : MultiplayerMode.Disabled,
+                options.CpuMode);
 
             return new Switch(configuration);
         }
@@ -2083,6 +2095,7 @@ namespace Ryujinx.Headless.SDL2
                 // callback below and call back into these exports.
                 _audioDriver?.SetAudioPaused(true);
                 _audioDriver = null;
+                ActiveCpuEngineState.Current = ActiveCpuEngineKind.None;
                 _emulationContext = null;
                 _window = null;
 
@@ -2181,6 +2194,7 @@ namespace Ryujinx.Headless.SDL2
                 WindowBase failedWindow = _window;
                 _audioDriver?.SetAudioPaused(true);
                 _audioDriver = null;
+                ActiveCpuEngineState.Current = ActiveCpuEngineKind.None;
                 _emulationContext = null;
                 _window = null;
 

@@ -123,6 +123,17 @@ struct JITPopover: View {
 
                     Spacer()
 
+                    Button {
+                        pollTimer?.invalidate()
+                        pollTimer = nil
+                        UserDefaults.standard.set(SwitchiumCpuModeSelection.interpreter.rawValue, forKey: SwitchiumCpuModeSelection.storageKey)
+                        gameHandler.objectWillChange.send()
+                        presentationMode.wrappedValue.dismiss()
+                    } label: {
+                        Label("Use Interpreter", systemImage: "tortoise.fill")
+                            .font(.footnote.weight(.semibold))
+                    }
+
                     Button(role: .cancel) {
                         pollTimer?.invalidate()
                         pollTimer = nil

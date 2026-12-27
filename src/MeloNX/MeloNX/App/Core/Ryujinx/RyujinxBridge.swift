@@ -70,6 +70,11 @@ final class RyujinxBridge {
         SN_switchium_set_audio_paused(shouldPause)
     }
 
+    /// 0 = None, 1 = JIT, 2 = Interpreter (JIT-less), 3 = Hypervisor
+    static var activeCpuMode: Int {
+        Int(SN_switchium_active_cpu_mode())
+    }
+
     static func stopEmulation() {
         SN_stop_emulation()
     }
@@ -229,6 +234,9 @@ func SN_pause_emulation(_ shouldPause: Bool)
 
 @_silgen_name("switchium_set_audio_paused")
 func SN_switchium_set_audio_paused(_ shouldPause: Bool)
+
+@_silgen_name("switchium_active_cpu_mode")
+func SN_switchium_active_cpu_mode() -> Int32
 
 @_silgen_name("stop_emulation")
 func SN_stop_emulation()

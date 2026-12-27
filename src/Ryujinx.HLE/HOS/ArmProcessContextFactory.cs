@@ -2,6 +2,7 @@ using Ryujinx.Common.Configuration;
 using Ryujinx.Common.Logging;
 using Ryujinx.Cpu;
 using Ryujinx.Cpu.AppleHv;
+using Ryujinx.Cpu.Interpreter;
 using Ryujinx.Cpu.Jit;
 using Ryujinx.Cpu.LightningJit;
 using Ryujinx.Graphics.Gpu;
@@ -49,15 +50,37 @@ namespace Ryujinx.HLE.HOS
             IArmProcessContext processContext;
 
             bool isArm64Host = RuntimeInformation.ProcessArchitecture == Architecture.Arm64;
+            CpuExecutionMode cpuMode = context.Device.Configuration.CpuExecutionMode;
+            bool envRequestsInterpreter = string.Equals(
+                Environment.GetEnvironmentVariable("SWITCHIUM_CPU_MODE"),
+                "interpreter",
+                StringComparison.OrdinalIgnoreCase);
 
-            if ((OperatingSystem.IsMacOS() || (!OperatingSystem.IsIOSVersionAtLeast(16, 4))) && isArm64Host && for64Bit && context.Device.Configuration.UseHypervisor)
+            bool useInterpreter = cpuMode == CpuExecutionMode.Interpreter
+                || (cpuMode == CpuExecutionMode.Auto && envRequestsInterpreter);
+
+            if (useInterpreter)
             {
+                // JIT-less InterpreterEngine strictly uses SoftwarePageTable (4 KiB guest pages,
+                // independent of iOS 16 KiB host pages) and never calls NativeSignalHandler,
+                // PROT_EXEC, MAP_JIT, or BreakpointJIT.
+                Logger.Notice.Print(LogClass.Cpu, "[Switchium] CPU Engine: InterpreterEngine (JIT-less, SoftwarePageTable, zero PROT_EXEC)");
+                ActiveCpuEngineState.Current = ActiveCpuEngineKind.Interpreter;
+
+                var cpuEngine = new InterpreterEngine(_tickSource);
+                var memoryManager = new MemoryManager(context.Memory, addressSpaceSize, invalidAccessHandler);
+                processContext = new ArmProcessContext<MemoryManager>(pid, cpuEngine, _gpu, memoryManager, addressSpaceSize, for64Bit);
+            }
+            else if ((OperatingSystem.IsMacOS() || (!OperatingSystem.IsIOSVersionAtLeast(16, 4))) && isArm64Host && for64Bit && context.Device.Configuration.UseHypervisor)
+            {
+                ActiveCpuEngineState.Current = ActiveCpuEngineKind.Hypervisor;
                 var cpuEngine = new HvEngine(_tickSource);
                 var memoryManager = new HvMemoryManager(context.Memory, addressSpaceSize, invalidAccessHandler);
                 processContext = new ArmProcessContext<HvMemoryManager>(pid, cpuEngine, _gpu, memoryManager, addressSpaceSize, for64Bit);
             }
             else
             {
+                ActiveCpuEngineState.Current = ActiveCpuEngineKind.Jit;
                 MemoryManagerMode mode = context.Device.Configuration.MemoryManagerMode;
 
                 if (!MemoryBlock.SupportsFlags(MemoryAllocationFlags.ViewCompatible))
