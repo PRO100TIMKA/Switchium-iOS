@@ -67,25 +67,25 @@ class NativeController: BaseController {
     }
     
     func setupButtonChangeListener(_ button: GCControllerButtonInput, for key: VirtualControllerButton) {
-        button.valueChangedHandler = { [unowned self] _, _, pressed in
-            setButtonState(pressed ? 1 : 0, for: key)
+        button.valueChangedHandler = { [weak self] _, _, pressed in
+            self?.setButtonState(pressed ? 1 : 0, for: key)
         }
     }
 
     func setupStickChangeListener(_ button: GCControllerDirectionPad, for key: ThumbstickType) {
-        button.valueChangedHandler = { [unowned self] _, xValue, yValue in
+        button.valueChangedHandler = { [weak self] _, xValue, yValue in
             switch key {
             case .left:
-                updateAxisValue(x: xValue, y: yValue, forAxis: 1)
+                self?.updateAxisValue(x: xValue, y: yValue, forAxis: 1)
             case .right:
-                updateAxisValue(x: xValue, y: yValue, forAxis: 2)
+                self?.updateAxisValue(x: xValue, y: yValue, forAxis: 2)
             }
         }
     }
 
     func setupTriggerChangeListener(_ button: GCControllerButtonInput, for key: ThumbstickType) {
-        button.valueChangedHandler = { [unowned self] _, _, pressed in
-            setButtonState(pressed ? 1 : 0, for: key == .left ? .leftTrigger : .rightTrigger)
+        button.valueChangedHandler = { [weak self] _, _, pressed in
+            self?.setButtonState(pressed ? 1 : 0, for: key == .left ? .leftTrigger : .rightTrigger)
         }
     }
 }

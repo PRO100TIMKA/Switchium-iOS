@@ -36,15 +36,20 @@ class RumbleController {
     }
     
     // Deinitializer to clean up the timer and stop players when the controller is deallocated
-    deinit {
-        playerRestartTimer?.invalidate() // Stop the timer
+    func stop() {
+        playerRestartTimer?.invalidate()
         playerRestartTimer = nil
-        
-        // Optionally stop the haptic players immediately
+        durationTimer?.invalidate()
+        durationTimer = nil
+
         try? lowHapticPlayer?.stop(atTime: CHHapticTimeImmediate)
         try? highHapticPlayer?.stop(atTime: CHHapticTimeImmediate)
-        
-        // print("RumbleController deinitialized.")
+        lowHapticPlayer = nil
+        highHapticPlayer = nil
+    }
+
+    deinit {
+        stop()
     }
 
     // MARK: - Private Methods for Player Management
@@ -114,33 +119,26 @@ class RumbleController {
     // MARK: - Public Rumble Control
 
     public func rumble(lowFreq: Float, highFreq: Float, durationMs: UInt32? = nil) {
-        durationTimer?.invalidate()
-        durationTimer = nil
-        
-        DispatchQueue.global(qos: .background).async { [self] in
-            // Normalize SDL values (0-65535) to CoreHaptics range (0.0-1.0)
-            // let normalizedLow = min(1.0, max(0.0, lowFreq / 65535.0))
-            // let normalizedHigh = min(1.0, max(0.0, highFreq / 65535.0))
-            
-            // Create dynamic parameters to control intensity
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+
+            self.durationTimer?.invalidate()
+            self.durationTimer = nil
+
             let lowIntensityParameter = CHHapticDynamicParameter(parameterID: .hapticIntensityControl, value: lowFreq, relativeTime: 0)
             let highIntensityParameter = CHHapticDynamicParameter(parameterID: .hapticIntensityControl, value: highFreq, relativeTime: 0)
-            
-            // Send parameters to the players
+
             do {
-                try lowHapticPlayer?.sendParameters([lowIntensityParameter], atTime: 0)
-                try highHapticPlayer?.sendParameters([highIntensityParameter], atTime: 0)
+                try self.lowHapticPlayer?.sendParameters([lowIntensityParameter], atTime: 0)
+                try self.highHapticPlayer?.sendParameters([highIntensityParameter], atTime: 0)
             } catch {
-                // print("Error sending haptic parameters: \(error.localizedDescription)")
+                // Ignore transient CoreHaptics errors (e.g. engine stopped in background)
             }
-            
+
             if let durationMs = durationMs, durationMs > 0 {
                 let durationSeconds = TimeInterval(durationMs) / 1000.0
-                
-                DispatchQueue.main.async { [weak self] in
-                    self?.durationTimer = Timer.scheduledTimer(withTimeInterval: durationSeconds, repeats: false) { [weak self] _ in
-                        self?.rumble(lowFreq: 0, highFreq: 0)
-                    }
+                self.durationTimer = Timer.scheduledTimer(withTimeInterval: durationSeconds, repeats: false) { [weak self] _ in
+                    self?.rumble(lowFreq: 0, highFreq: 0)
                 }
             }
         }

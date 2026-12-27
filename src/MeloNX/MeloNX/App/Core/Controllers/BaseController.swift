@@ -103,7 +103,8 @@ class BaseController: Equatable, Identifiable {
                     }
                 }
                 
-                RegisterCallbackWithData("rumble-\(self.id)") { data in
+                RegisterCallbackWithData("rumble-\(self.id)") { [weak self] data in
+                    guard let self = self else { return }
                     if let rumbleData = RumbleData(data: data ?? Data()) {
                         self.rumbleController?.rumble(lowFreq: rumbleData.lowFrequency,
                                                     highFreq: rumbleData.highFrequency,
@@ -123,9 +124,43 @@ class BaseController: Equatable, Identifiable {
     }
 
     func cleanup() {
-        inputQueue.async { [weak self] in
-            guard let self = self else { return }
-            RyujinxBridge.detachGamepad(self.pointer)
+        if let gamepad = nativeController?.extendedGamepad {
+            gamepad.buttonA.valueChangedHandler = nil
+            gamepad.buttonB.valueChangedHandler = nil
+            gamepad.buttonX.valueChangedHandler = nil
+            gamepad.buttonY.valueChangedHandler = nil
+            gamepad.dpad.up.valueChangedHandler = nil
+            gamepad.dpad.down.valueChangedHandler = nil
+            gamepad.dpad.left.valueChangedHandler = nil
+            gamepad.dpad.right.valueChangedHandler = nil
+            gamepad.leftShoulder.valueChangedHandler = nil
+            gamepad.rightShoulder.valueChangedHandler = nil
+            gamepad.leftThumbstickButton?.valueChangedHandler = nil
+            gamepad.rightThumbstickButton?.valueChangedHandler = nil
+            gamepad.buttonMenu.valueChangedHandler = nil
+            gamepad.buttonOptions?.valueChangedHandler = nil
+            gamepad.leftThumbstick.valueChangedHandler = nil
+            gamepad.rightThumbstick.valueChangedHandler = nil
+            gamepad.leftTrigger.valueChangedHandler = nil
+            gamepad.rightTrigger.valueChangedHandler = nil
+        }
+
+        nativeController?.motion?.valueChangedHandler = nil
+        nativeController?.motion?.sensorsActive = false
+        motionManager.stopDeviceMotionUpdates()
+
+        let rumble = rumbleController
+        let engine = hapticEngine
+        rumbleController = nil
+        hapticEngine = nil
+        DispatchQueue.main.async {
+            rumble?.stop()
+            engine?.stop(completionHandler: nil)
+        }
+
+        let ptr = self.pointer
+        inputQueue.async {
+            RyujinxBridge.detachGamepad(ptr)
         }
     }
     

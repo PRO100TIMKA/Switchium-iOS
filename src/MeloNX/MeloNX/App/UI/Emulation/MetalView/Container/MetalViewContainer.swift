@@ -72,6 +72,7 @@ func targetSize(for containerSize: CGSize? = nil, ryujinx: Ryujinx) -> CGSize {
     guard let window = AppDelegate.window else { return containerSize ?? .zero }
     
     let containerSize = containerSize ?? window.frame.size
+    guard containerSize.width > 0, containerSize.height > 0 else { return .zero }
     let ratio = ryujinx.aspectRatio
     
     switch ratio {

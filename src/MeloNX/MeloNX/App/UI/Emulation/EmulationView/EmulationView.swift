@@ -136,15 +136,16 @@ struct EmulationView: View {
         .onKeyPress()
         .focused($isFocused)
         .onChange(of: scenePhase) { newPhase in
-            // Detect when the app enters the background
+            // Detect when the app enters the background.
+            // Note: `pauseEmu` indicates whether the next menu tap should pause (`true` = running -> shows "Pause").
             if newPhase == .background {
                 RyujinxBridge.pauseEmulation(true)
                 isInBackground = true
-                pauseEmu = true
+                pauseEmu = false
             } else if newPhase == .active {
                 RyujinxBridge.pauseEmulation(false)
                 isInBackground = false
-                pauseEmu = false
+                pauseEmu = true
             } else if newPhase == .inactive {
                 // StikDebug's PiP window / notification banners briefly make the
                 // scene inactive. While the game is still loading (no first frame
@@ -153,7 +154,7 @@ struct EmulationView: View {
                 if !Ryujinx.shared.showLoading {
                     RyujinxBridge.pauseEmulation(true)
                     isInBackground = true
-                    pauseEmu = true
+                    pauseEmu = false
                 }
             }
         }

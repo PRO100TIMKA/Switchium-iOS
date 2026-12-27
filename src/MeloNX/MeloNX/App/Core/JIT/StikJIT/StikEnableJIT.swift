@@ -10,13 +10,19 @@ import Network
 import UIKit
 
 func stikJITorStikDebug() -> Int {
-    let teamid = SecTaskCopyTeamIdentifier(SecTaskCreateFromSelf(nil)!, nil)
-    
     if checkifappinstalled("com.stik.sj") {
         return 1 // StikDebug
     }
-    
-    if checkifappinstalled("com.stik.sj.\(String(teamid ?? ""))") {
+
+    guard let task = SecTaskCreateFromSelf(nil) else {
+        return 0
+    }
+    defer {
+        releaseSecTask(task)
+    }
+
+    let teamid = SecTaskCopyTeamIdentifier(task, nil)
+    if let teamid, !String(teamid).isEmpty, checkifappinstalled("com.stik.sj.\(String(teamid))") {
         return 2 // StikJIT
     }
     
@@ -32,13 +38,15 @@ func checkifappinstalled(_ id: String) -> Bool {
     guard let handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY) else {
         return false
     }
+    defer {
+        dlclose(handle)
+    }
     
     typealias SBSLaunchApplicationWithIdentifierFunc = @convention(c) (CFString, Bool) -> Int32
     guard let sym = dlsym(handle, "SBSLaunchApplicationWithIdentifier") else {
         if let error = dlerror() {
             print(String(cString: error))
         }
-        dlclose(handle)
         return false
     }
     
@@ -66,13 +74,6 @@ private func hasStikDebugAttachEntitlement() -> Bool {
 }
 
 private func showStikDebugAttachWarning() {
-    guard var topVC = AppDelegate.window?.rootViewController else { return }
-    // Present on the top-most view controller; a direct present on
-    // rootViewController is silently dropped while a fullScreenCover is up.
-    while let presented = topVC.presentedViewController {
-        topVC = presented
-    }
-
     let message = """
     This build is missing the attach entitlement required by StikDebug.
 
@@ -81,9 +82,16 @@ private func showStikDebugAttachWarning() {
     Re-sign Switchium with a Personal Development certificate preserving `get-task-allow` and `increased-memory-limit`, then reinstall.
     """
 
-    let alert = UIAlertController(title: "StikDebug JIT Unavailable", message: message, preferredStyle: .alert)
-    alert.addAction(UIAlertAction(title: "OK", style: .default))
     Task { @MainActor in
+        guard var topVC = AppDelegate.window?.rootViewController else { return }
+        // Present on the top-most view controller; a direct present on
+        // rootViewController is silently dropped while a fullScreenCover is up.
+        while let presented = topVC.presentedViewController {
+            topVC = presented
+        }
+
+        let alert = UIAlertController(title: "StikDebug JIT Unavailable", message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default))
         topVC.present(alert, animated: true)
     }
 }

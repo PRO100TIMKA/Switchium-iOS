@@ -782,7 +782,10 @@ struct SettingsViewNew: View {
     
     private func setupControllerTypes() {
         for (index, controllerId) in ControllerManager.shared.selectedControllers.enumerated() {
-            let (controller, idx) = controllerManager.controllerAndIndexForString(controllerId)!
+            guard let (controller, idx) = controllerManager.controllerAndIndexForString(controllerId),
+                  idx < ControllerManager.shared.allControllers.count else {
+                continue
+            }
             let defaultType: ControllerType = controller.virtual ? .joyconPair : .proController
             ControllerManager.shared.allControllers[idx].type = ControllerManager.shared.controllerTypes[index] ?? defaultType
         }
@@ -1025,7 +1028,7 @@ struct SettingsViewNew: View {
             }
             
             HStack {
-                let res = (UIApplication.shared.connectedScenes.first! as! UIWindowScene).windows.first!.bounds.size
+                let res = AppDelegate.window?.bounds.size ?? (UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.windows.first?.bounds.size) ?? UIScreen.main.bounds.size
                 labelWithIcon("App Resolution", iconName: "display")
                 Spacer()
                 Text("\(Int(res.width))x\(Int(res.height))")

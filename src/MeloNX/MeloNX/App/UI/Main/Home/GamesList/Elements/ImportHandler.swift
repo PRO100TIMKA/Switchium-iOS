@@ -17,10 +17,11 @@ class ImportHandler {
                 return
             }
 
-            _ = url.startAccessingSecurityScopedResource()
+            let accessing = url.startAccessingSecurityScopedResource()
 
             do {
                 let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
                 let fileExtension = (url.pathExtension as NSString)
 
                 let gameInfo = RyujinxBridge.getGameInfo(arg0: handle.fileDescriptor, arg1: fileExtension)
@@ -31,6 +32,9 @@ class ImportHandler {
                     gameHandler.currentGame = game
                 }
             } catch {
+                if accessing {
+                    url.stopAccessingSecurityScopedResource()
+                }
                 showAlert(title: "Failed to open game", message: error.localizedDescription, actions: [
                     (title: "OK", style: .cancel, handler: nil)
                 ])
@@ -60,7 +64,9 @@ class ImportHandler {
                 }
 
                 let fileManager = FileManager.default
-                let documentsDirectory = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
+                guard let documentsDirectory = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first else {
+                    return
+                }
                 let romsDirectory = documentsDirectory.appendingPathComponent("roms")
 
                 if !fileManager.fileExists(atPath: romsDirectory.path) {
@@ -72,7 +78,10 @@ class ImportHandler {
                 try fileManager.copyItem(at: url, to: destinationURL)
                 SwitchiumStorageGuard.excludeFromBackup(destinationURL)
 
-                Ryujinx.shared.games = Ryujinx.shared.loadGames()
+                let refreshedGames = Ryujinx.shared.loadGames()
+                Task { @MainActor in
+                    Ryujinx.shared.games = refreshedGames
+                }
             } catch {
                 showAlert(title: "Failed to import", message: error.localizedDescription, actions: [
                     (title: "Cancel", style: .cancel, handler: nil)
@@ -110,7 +119,9 @@ class ImportHandler {
                     ])
                 } else {
                     SwitchiumStorageGuard.excludeAppDataDirectoriesFromBackup()
-                    Ryujinx.shared.firmwareversion = string
+                    Task { @MainActor in
+                        Ryujinx.shared.firmwareversion = string
+                    }
                 }
             } catch {
                 showAlert(title: "Installing Firmware Failed", message: error.localizedDescription, actions: [

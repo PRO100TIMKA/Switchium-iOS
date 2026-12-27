@@ -559,13 +559,11 @@ struct SetupView: View {
                 return
             }
 
-            guard fileURL.startAccessingSecurityScopedResource() else {
-                presentErrorModal("Permission denied to access file")
-                return
-            }
-
+            let accessing = fileURL.startAccessingSecurityScopedResource()
             defer {
-                fileURL.stopAccessingSecurityScopedResource()
+                if accessing {
+                    fileURL.stopAccessingSecurityScopedResource()
+                }
             }
 
             // Pre-validate ZIP firmware archives before copying or handing off to native LibHac installer
@@ -624,6 +622,14 @@ struct SetupView: View {
 
         while !Task.isCancelled && Date().timeIntervalSince(startTime) < timeoutSeconds {
             refreshSetupStatus()
+
+            let installError = RyujinxBridge.lastFirmwareInstallError
+            if !installError.isEmpty {
+                isInstallingFirmware = false
+                cleanupStagedFirmware()
+                presentErrorModal("Firmware installation failed: \(installError)")
+                return
+            }
 
             if firmImported {
                 isInstallingFirmware = false

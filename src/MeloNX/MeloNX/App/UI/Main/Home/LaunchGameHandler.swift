@@ -96,11 +96,19 @@ class LaunchGameHandler: ObservableObject {
             return
         }
         
+        guard let currentGame else { return }
+
+        let jitReady = configureEnvironmentVariables()
+        if !jitReady && !nativeSettings.ignoreJIT.value && !ProcessInfo.processInfo.isiOSAppOnMac {
+            let titleName = currentGame.titleName
+            self.currentGame = nil
+            self.startError = "JIT is not active for '\(titleName)'. Enable LocalDevVPN, attach Switchium in StikDebug (TXM BreakpointJIT), and try again."
+            return
+        }
+
         MusicSelectorView.stopMusic()
         nativeSettings.isVirtualController.value = controllerManager.hasVirtualController()
         MetalView.createView()
-        
-        guard let currentGame else { return }
         
         persettings.loadSettings()
         
@@ -115,19 +123,20 @@ class LaunchGameHandler: ObservableObject {
         }
         
         print(config.inputids)
-        configureEnvironmentVariables()
         
         do {
             try ryujinx.start(with: config)
         } catch {
             print("Failed to start game '\(currentGame.titleId)': \(error)")
+            self.currentGame = nil
             
             // A silent print is invisible to the user; surface the failure.
             startError = "Failed to start '\(currentGame.titleName)': \(error.localizedDescription)"
         }
     }
     
-    private func configureEnvironmentVariables() {
+    @discardableResult
+    private func configureEnvironmentVariables() -> Bool {
         // Meliora experimental toggles (UserDefaults); also applied in
         // MeloNXApp.setupEnvironment() before MoltenVK first initializes.
         let threadQoS = UserDefaults.standard.object(forKey: "melioraThreadQoS") as? Bool ?? true
@@ -156,19 +165,28 @@ class LaunchGameHandler: ObservableObject {
             useDualMappedJIT = nativeSettings.setting(forKey: "DUAL_MAPPED_JIT", default: false).value
         }
         
+        var jitReady = true
         if useDualMappedJIT {
             setenv("DUAL_MAPPED_JIT", "1", 1)
-            Self.succeededJIT = RyujinxBridge.initialize_dualmapped()
+            if checkDebugged() || checkAppEntitlement("dynamic-codesigning") || ProcessInfo.processInfo.isiOSAppOnMac {
+                Self.succeededJIT = RyujinxBridge.initialize_dualmapped()
+                jitReady = Self.succeededJIT
+            } else {
+                Self.succeededJIT = false
+                jitReady = false
+            }
         } else {
             setenv("DUAL_MAPPED_JIT", "0", 1)
+            jitReady = isJITEnabled()
         }
         
         guard let device = MTLCreateSystemDefaultDevice() else {
             setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", "1", 1)
-            return
+            return jitReady
         }
         
         let supportsArgumentBuffersTier2 = device.argumentBuffersSupport.rawValue >= MTLArgumentBuffersTier.tier2.rawValue
         setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", supportsArgumentBuffersTier2 ? "1" : "0", 1)
+        return jitReady
     }
 }

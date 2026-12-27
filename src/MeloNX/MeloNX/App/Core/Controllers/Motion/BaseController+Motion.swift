@@ -56,8 +56,9 @@ extension BaseController {
                     -Float(m.rotationRate.z)
                 ) * (180.0 / .pi)
                 
+                let currentOrientation = UIDevice.current.orientation
                 self.motionQueue.async {
-                    let (mappedAccel, mappedGyro) = self.remapToSwitchCoords(accel: rawAccel, gyro: rawGyro)
+                    let (mappedAccel, mappedGyro) = self.remapToSwitchCoords(accel: rawAccel, gyro: rawGyro, orientation: currentOrientation)
                     
                     RyujinxBridge.setGamepadMotion(self.pointer, motionType: 1, axis: mappedAccel)
                     RyujinxBridge.setGamepadMotion(self.pointer, motionType: 2, axis: mappedGyro)
@@ -66,8 +67,7 @@ extension BaseController {
         }
     }
     
-    private func remapToSwitchCoords(accel: SIMD3<Float>, gyro: SIMD3<Float>) -> (SIMD3<Float>, SIMD3<Float>) {
-        let orientation = UIDevice.current.orientation
+    private func remapToSwitchCoords(accel: SIMD3<Float>, gyro: SIMD3<Float>, orientation: UIDeviceOrientation) -> (SIMD3<Float>, SIMD3<Float>) {
         
         var finalAccel: SIMD3<Float>
         var finalGyro: SIMD3<Float>

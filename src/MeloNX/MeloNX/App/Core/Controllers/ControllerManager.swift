@@ -18,6 +18,7 @@ class ControllerManager: ObservableObject {
     private let controllerQueue = DispatchQueue(label: "com.stossy11.melonx.controllermanager", attributes: .concurrent)
     
     private var _privAllControllers: [BaseController] = []
+    private var observersRegistered = false
     @Published var allControllers: [BaseController] = []
     
     @Published var selectedControllers: [String] = [] {
@@ -56,9 +57,10 @@ class ControllerManager: ObservableObject {
         controllerQueue.async(flags: .barrier) { [weak self] in
             guard let self = self else { return }
             self._privAllControllers.append(self.virtualController)
+            let snapshot = self._privAllControllers
             
             DispatchQueue.main.async {
-                self.allControllers = self._privAllControllers
+                self.allControllers = snapshot
             }
         }
     }
@@ -89,10 +91,11 @@ class ControllerManager: ObservableObject {
                 }
             }
             
-            let physicalControllers = self._privAllControllers.filter { !$0.virtual }.compactMap(\.id) as [String]
+            let snapshot = self._privAllControllers
+            let physicalControllers = snapshot.filter { !$0.virtual }.compactMap(\.id) as [String]
             
             DispatchQueue.main.async {
-                self.allControllers = self._privAllControllers
+                self.allControllers = snapshot
                 self.selectedControllers.removeAll()
                 
                 if physicalControllers.isEmpty && !UserDefaults.standard.bool(forKey: "virtualControllerOffDefault") {
@@ -136,6 +139,9 @@ class ControllerManager: ObservableObject {
     }
     
     func initControllerObservers() {
+        guard !observersRegistered else { return }
+        observersRegistered = true
+
         NotificationCenter.default.addObserver(
             forName: .GCControllerDidConnect,
             object: nil,

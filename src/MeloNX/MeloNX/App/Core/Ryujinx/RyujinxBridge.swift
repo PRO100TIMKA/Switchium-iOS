@@ -56,6 +56,12 @@ final class RyujinxBridge {
         return String(cString: firmware)
     }
 
+    static var lastFirmwareInstallError: String {
+        guard let errPtr = SN_switchium_last_firmware_error() else { return "" }
+        defer { SN_free_firmware_version(errPtr) }
+        return String(cString: errPtr)
+    }
+
     static func pauseEmulation(_ shouldPause: Bool) {
         SN_pause_emulation(shouldPause)
     }
@@ -122,7 +128,11 @@ final class RyujinxBridge {
     static func createAccount(name: String, image: Data) {
         name.withCString { namePtr in
             image.withUnsafeBytes { bufferpointer in
-                let imagePtr = bufferpointer.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                guard let baseAddress = bufferpointer.baseAddress else {
+                    SN_create_account(namePtr, nil, 0)
+                    return
+                }
+                let imagePtr = baseAddress.assumingMemoryBound(to: UInt8.self)
                 
                 SN_create_account(namePtr, imagePtr, Int32(image.count))
             }
@@ -165,11 +175,20 @@ final class RyujinxBridge {
 
 fileprivate extension Array where Element == String {
     func withCStrings<R>(_ body: (UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>, Int32) -> R) -> R {
+        if isEmpty {
+            var empty: UnsafeMutablePointer<CChar>? = nil
+            return withUnsafeMutablePointer(to: &empty) { ptr in
+                body(ptr, 0)
+            }
+        }
         var cStrings = map { strdup($0) }
         defer { cStrings.forEach { free($0) } }
         return cStrings.withUnsafeMutableBufferPointer { buf in
             guard let base = buf.baseAddress else {
-                fatalError("Failed to get baseAddress")
+                var empty: UnsafeMutablePointer<CChar>? = nil
+                return withUnsafeMutablePointer(to: &empty) { ptr in
+                    body(ptr, 0)
+                }
             }
             return body(base, Int32(count))
         }
@@ -194,6 +213,9 @@ func SN_install_firmware(_ inputPtr: UnsafePointer<CChar>!) -> UnsafeMutablePoin
 
 @_silgen_name("installed_firmware_version")
 func SN_installed_firmware_version() -> UnsafeMutablePointer<CChar>!
+
+@_silgen_name("switchium_last_firmware_error")
+func SN_switchium_last_firmware_error() -> UnsafeMutablePointer<CChar>!
 
 @_silgen_name("set_native_window")
 func SN_set_native_window(_ layerPtr: UnsafeMutableRawPointer!)

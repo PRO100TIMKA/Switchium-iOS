@@ -199,7 +199,9 @@ struct DLCManagerSheet: View {
     }
     
     private func removeDLCs(at offsets: IndexSet) {
-        offsets.forEach { removeDLC(at: IndexSet(integer: $0)) }
+        for index in offsets.sorted(by: >) {
+            removeDLC(at: IndexSet(integer: index))
+        }
     }
     
     private func removeDLC(at indexSet: IndexSet) {
@@ -247,6 +249,7 @@ struct DLCManagerSheet: View {
             // Fetch DLC metadata from Ryujinx
             let dlcContent = Ryujinx.shared.getDlcNcaList(titleId: game.titleId, path: destinationURL.path)
             guard !dlcContent.isEmpty else {
+                try? fileManager.removeItem(at: destinationURL)
                 print("No valid DLC content found")
                 return
             }

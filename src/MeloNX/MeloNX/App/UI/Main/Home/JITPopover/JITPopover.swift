@@ -113,12 +113,28 @@ struct JITPopover: View {
                     }
                 }
 
-                Button {
-                    showDiagnostics = true
-                } label: {
-                    Label("JIT & Diagnostics", systemImage: "stethoscope")
-                        .font(.footnote.weight(.medium))
+                HStack(spacing: 12) {
+                    Button {
+                        showDiagnostics = true
+                    } label: {
+                        Label("JIT & Diagnostics", systemImage: "stethoscope")
+                            .font(.footnote.weight(.medium))
+                    }
+
+                    Spacer()
+
+                    Button(role: .cancel) {
+                        pollTimer?.invalidate()
+                        pollTimer = nil
+                        gameHandler.currentGame = nil
+                        presentationMode.wrappedValue.dismiss()
+                    } label: {
+                        Label("Back to Library", systemImage: "xmark.circle")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundColor(.secondary)
+                    }
                 }
+                .padding(.top, 2)
             }
         }
         .padding(24)

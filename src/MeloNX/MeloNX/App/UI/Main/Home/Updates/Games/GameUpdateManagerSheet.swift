@@ -234,13 +234,15 @@ struct UpdateManagerSheet: View {
             var newUpdates: [UpdateItem] = []
             
             for selectedURL in urls {
-                guard let game = game,
-                      selectedURL.startAccessingSecurityScopedResource() else {
-                    print("Failed to access security-scoped resource")
+                guard let game = game else {
                     continue
                 }
-                
-                defer { selectedURL.stopAccessingSecurityScopedResource() }
+                let accessing = selectedURL.startAccessingSecurityScopedResource()
+                defer {
+                    if accessing {
+                        selectedURL.stopAccessingSecurityScopedResource()
+                    }
+                }
                 
                 do {
                     let fileManager = FileManager.default
@@ -307,7 +309,9 @@ struct UpdateManagerSheet: View {
     }
     
     private func removeUpdates(at offsets: IndexSet) {
-        offsets.forEach { removeUpdate(at: IndexSet(integer: $0)) }
+        for index in offsets.sorted(by: >) {
+            removeUpdate(at: IndexSet(integer: index))
+        }
     }
     
     private func removeUpdate(at indexSet: IndexSet) {

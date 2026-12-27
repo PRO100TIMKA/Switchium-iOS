@@ -58,8 +58,43 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             }
 
             if type == .ended {
-                try? AVAudioSession.sharedInstance().setActive(true)
+                let s = AVAudioSession.sharedInstance()
+                try? s.setCategory(.playback, mode: .default, options: [])
+                try? s.setActive(true)
             }
+        }
+
+        // Recover cleanly when AirPods / Bluetooth headsets connect or disconnect mid-game.
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: session,
+            queue: .main
+        ) { notification in
+            guard let info = notification.userInfo,
+                  let reasonValue = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                  let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else {
+                return
+            }
+
+            switch reason {
+            case .oldDeviceUnavailable, .newDeviceAvailable, .categoryChange:
+                let s = AVAudioSession.sharedInstance()
+                try? s.setCategory(.playback, mode: .default, options: [])
+                try? s.setActive(true)
+            default:
+                break
+            }
+        }
+
+        // Re-establish playback session if iOS resets system media services.
+        NotificationCenter.default.addObserver(
+            forName: AVAudioSession.mediaServicesWereResetNotification,
+            object: session,
+            queue: .main
+        ) { _ in
+            let s = AVAudioSession.sharedInstance()
+            try? s.setCategory(.playback, mode: .default, options: [])
+            try? s.setActive(true)
         }
     }
 

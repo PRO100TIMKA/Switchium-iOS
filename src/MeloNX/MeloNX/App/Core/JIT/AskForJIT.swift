@@ -11,7 +11,10 @@ import UIKit
 
 func askForJIT() {
     // Check if TrollStore exists by checking the presence of the directory
-    let urlScheme = "apple-magnifier://enable-jit?bundle-id=\(Bundle.main.swizzled_bundleIdentifier!)"
+    guard let bundleID = Bundle.main.originalBundleID ?? Bundle.main.swizzled_bundleIdentifier ?? Bundle.main.bundleIdentifier else {
+        return
+    }
+    let urlScheme = "apple-magnifier://enable-jit?bundle-id=\(bundleID)"
     if let launchURL = URL(string: urlScheme) {
         if UIApplication.shared.canOpenURL(launchURL) {
             // Open the URL to enable JIT

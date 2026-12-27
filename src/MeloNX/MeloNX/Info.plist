@@ -80,6 +80,8 @@
 	<key>LSApplicationQueriesSchemes</key>
 	<array>
 		<string>melonx</string>
+		<string>stikjit</string>
+		<string>apple-magnifier</string>
 	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>

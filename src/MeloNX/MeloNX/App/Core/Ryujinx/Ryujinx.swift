@@ -137,29 +137,48 @@ class Ryujinx : ObservableObject {
         
         self.isRunning = true
         
+        // Build command-line arguments on the caller (MainActor) thread before entering
+        // the detached emulation runner so UIKit window/screen bounds are never read off-main.
+        let preparedArgs = self.buildCommandLineArgs(from: config)
+
+        // Retain the active Metal layer and view across the entire native execution lifespan
+        // so Vulkan/MoltenVK teardown in mainRyu cannot hit a use-after-free when stop() clears UI state.
+        let retainedMetalLayer = self.metalLayer
+        let retainedEmulationView = self.emulationUIView
+
         // Meliora: watch memory/thermal state and keep the caches within what iOS allows.
         MelioraGovernor.shared.start()
-        
-        
+
         runloop { [self] in
             let url = URL(fileURLWithPath: config.gamepath)
             let accessing = url.startAccessingSecurityScopedResource()
 
             defer {
+                _ = retainedMetalLayer
+                _ = retainedEmulationView
+
                 // The scope must be released on every exit path, otherwise the
                 // system eventually stops handing out new scopes to the app.
                 if accessing {
                     url.stopAccessingSecurityScopedResource()
                 }
+
+                MelioraGovernor.shared.stop()
+
+                Task { @MainActor in
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    self.isRunning = false
+                    self.emulationUIView?.resetTouchTracking()
+                    self.emulationUIView = nil
+                    self.metalLayer = nil
+                }
             }
 
             do {
-                let args = self.buildCommandLineArgs(from: config)
-                
                 // Start the emulation
                 if isRunning {
-                    let result = RyujinxBridge.mainRyu(argv: args)//main_ryujinx_sdl(Int32(args.count), &argvPtrs)
-                    
+                    let result = RyujinxBridge.mainRyu(argv: preparedArgs)
+
                     if result != 0 {
                         Task { @MainActor in
                             self.isRunning = false
@@ -326,12 +345,12 @@ class Ryujinx : ObservableObject {
         
         // Release every pending touch in the native driver before the view dies,
         // otherwise the next session starts with phantom touches.
-        self.emulationUIView?.resetTouchTracking()
-        
-        self.emulationUIView = nil
-        self.metalLayer = nil
-        
-        
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = false
+            self.emulationUIView?.resetTouchTracking()
+            self.emulationUIView = nil
+            self.metalLayer = nil
+        }
     }
 
     /// Returns the game that matches the currently loaded configuration, if any.
@@ -394,6 +413,7 @@ class Ryujinx : ObservableObject {
                     
                     do {
                         let handle = try FileHandle(forReadingFrom: fileURL)
+                        defer { try? handle.close() }
                         let fileExtension = (fileURL.pathExtension as NSString)
                         let gameInfo = RyujinxBridge.getGameInfo(arg0: handle.fileDescriptor, arg1: fileExtension)
                         
@@ -431,7 +451,7 @@ class Ryujinx : ObservableObject {
             args.append(contentsOf: ["--exclusive-fullscreen-width", "\(Int(UIScreen.main.bounds.width))"])
             args.append(contentsOf: ["--exclusive-fullscreen-height", "\(Int(UIScreen.main.bounds.height))"])
         } else {
-            let windowSize = UIApplication.shared.windows.first?.bounds.size ?? UIScreen.main.bounds.size
+            let windowSize = AppDelegate.window?.bounds.size ?? UIScreen.main.bounds.size
             let target = targetSize(for: windowSize, ryujinx: self)
             args.append(contentsOf: ["--exclusive-fullscreen-width", "\(Int(target.width))"])
             args.append(contentsOf: ["--exclusive-fullscreen-height", "\(Int(target.height))"])
@@ -642,7 +662,7 @@ class Ryujinx : ObservableObject {
 
         return list.map { item in
                 .init(fullPath: withUnsafePointer(to: item.Path) {
-                    $0.withMemoryRebound(to: UInt8.self, capacity: MemoryLayout.size(ofValue: $0)) {
+                    $0.withMemoryRebound(to: UInt8.self, capacity: MemoryLayout.size(ofValue: item.Path)) {
                         String(cString: $0)
                     }
                 }, titleId: item.TitleId, enabled: true)
@@ -652,25 +672,21 @@ class Ryujinx : ObservableObject {
     func removeFirmware() {
         let fileManager = FileManager.default
         
-        let documentsfolder = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
-        
+        guard let documentsfolder = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first else {
+            return
+        }
         
         let bisFolder = documentsfolder.appendingPathComponent("bis")
         let systemFolder = bisFolder.appendingPathComponent("system")
         let contentsFolder = systemFolder.appendingPathComponent("Contents")
         let registeredFolder = contentsFolder.appendingPathComponent("registered").path
         
-    
         do {
             if fileManager.fileExists(atPath: registeredFolder) {
                 try fileManager.removeItem(atPath: registeredFolder)
-                // print("Folder removed successfully.")
                 let version = fetchFirmwareVersion()
-                
-                if version.isEmpty {
-                    self.firmwareversion = "0"
-                } else {
-                    // print("Firmware eeeeee \(version)")
+                DispatchQueue.main.async {
+                    self.firmwareversion = version.isEmpty ? "0" : version
                 }
                 
             } else {
