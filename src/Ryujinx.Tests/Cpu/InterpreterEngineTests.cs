@@ -641,63 +641,88 @@ namespace Ryujinx.Tests.Cpu
         [Test]
         public void A64_ParityWithJitEngine_And_BenchmarkRatio()
         {
-            const int iterations = 25_000;
-            // Mixed integer + memory + FP/NEON loop (12 instructions per iteration = 300,000 guest insns)
-            uint[] kernel =
+            const int warmupIterations = 500;
+            const int measuredIterations = 100_000;
+
+            // Single guest entry: runs a 500-iteration warmup loop (compiles JIT / caches DecodedBlock),
+            // invokes SVC #1 to start the Stopwatch and set exact parity inputs, runs 100,000 iterations
+            // of a mixed integer + memory + FP/NEON kernel (12 insns/iter = 1.2M guest insns), invokes
+            // SVC #2 to stop the Stopwatch, then RETs once cleanly (avoiding JitEngine Stubs teardown).
+            // Layout:
+            //   0..7: driver (8 instructions)
+            //   8..20: kernel subroutine (13 instructions)
+            uint[] fullProgram =
             {
-                // X0 = iteration count, X1 = DataBase, X2 = accumulator, X3 = multiplier (17)
-                // V0 = [1.0, 2.0, 3.0, 4.0], V1 = [0.25, 0.5, 0.75, 1.0], V2 = accumulator
-                // loop (index 0):
-                AddReg64(2, 2, 0),                  // 0: X2 += X0
-                EorReg64(2, 2, 0, shiftType: 0, shiftAmt: 3), // 1: X2 ^= (X0 << 3)
-                Madd64(4, 0, 3, 2),                 // 2: X4 = X0 * 17 + X2
-                StrUoff64(4, 1, 0),                 // 3: [DataBase + 0] = X4
-                LdrUoff64(5, 1, 0),                 // 4: X5 = [DataBase + 0]
-                AddReg64(2, 2, 5),                  // 5: X2 += X5
-                Vfadd4S(2, 2, 1),                   // 6: V2 += V1
-                Vfmla4S(3, 0, 1),                   // 7: V3 += V0 * V1
-                StrQ(2, 1, 16),                     // 8: [DataBase + 16] = V2
-                LdrQ(4, 1, 16),                     // 9: V4 = [DataBase + 16]
-                SubImm64(0, 0, 1, setFlags: true),  // 10: SUBS X0, X0, #1
-                BCond(-11, cond: 1),                // 11: B.NE #0
-                Ret(),                              // 12: RET
+                // Driver (indices 0..7):
+                StpPre64(29, 30, 31, -16),          // 0
+                Movz64(0, warmupIterations),        // 1
+                Bl(6),                              // 2 -> index 8
+                Svc(1),                             // 3: reset state + start Stopwatch
+                Bl(4),                              // 4 -> index 8
+                Svc(2),                             // 5: stop Stopwatch
+                LdpPost64(29, 30, 31, 16),          // 6
+                Ret(),                              // 7
+
+                // Kernel subroutine (indices 8..20, 12 insns/iter + RET):
+                AddReg64(2, 2, 0),                           // 8:  X2 += X0
+                EorReg64(2, 2, 0, shiftType: 0, shiftAmt: 3),// 9:  X2 ^= (X0 << 3)
+                Madd64(4, 0, 3, 2),                          // 10: X4 = X0 * 17 + X2
+                StrUoff64(4, 1, 0),                          // 11: [DataBase + 0] = X4
+                LdrUoff64(5, 1, 0),                          // 12: X5 = [DataBase + 0]
+                AddReg64(2, 2, 5),                           // 13: X2 += X5
+                Vfadd4S(2, 2, 1),                            // 14: V2 += V1
+                Vfmla4S(3, 0, 1),                            // 15: V3 += V0 * V1
+                StrQ(2, 1, 16),                              // 16: [DataBase + 16] = V2
+                LdrQ(4, 1, 16),                              // 17: V4 = [DataBase + 16]
+                SubImm64(0, 0, 1, setFlags: true),           // 18: SUBS X0, X0, #1
+                BCond(-11, cond: 1),                         // 19: B.NE #8
+                Ret(),                                       // 20: RET
             };
 
-            (ulong[] regs, V128[] vecs, uint nzcv, ulong mem0, V128 memVec, double elapsedMs) RunOnEngine(ICpuEngine engine, bool warmup)
+            (ulong[] regs, V128[] vecs, uint nzcv, ulong mem0, V128 memVec, double elapsedMs) RunOnEngine(ICpuEngine engine)
             {
                 using var fixture = new GuestFixture();
-                fixture.WriteProgram(CodeBase, kernel);
+                fixture.WriteProgram(CodeBase, fullProgram);
+
+                var sw = new Stopwatch();
+
+                static void InitKernelRegisters(IExecutionContext c, ulong count)
+                {
+                    c.SetX(0, count);
+                    c.SetX(1, DataBase);
+                    c.SetX(2, 0x1234_5678UL);
+                    c.SetX(3, 17UL);
+                    c.SetX(4, 0UL);
+                    c.SetX(5, 0UL);
+                    c.SetV(0, new V128(1.0f, 2.0f, 3.0f, 4.0f));
+                    c.SetV(1, new V128(0.25f, 0.5f, 0.75f, 1.0f));
+                    c.SetV(2, V128.Zero);
+                    c.SetV(3, new V128(1.0f, 1.0f, 1.0f, 1.0f));
+                    c.SetV(4, V128.Zero);
+                }
+
+                var callbacks = new ExceptionCallbacks(
+                    supervisorCallback: (c, addr, imm) =>
+                    {
+                        if (imm == 1)
+                        {
+                            InitKernelRegisters(c, measuredIterations);
+                            sw.Restart();
+                        }
+                        else if (imm == 2)
+                        {
+                            sw.Stop();
+                        }
+                    });
 
                 using var cpu = engine.CreateCpuContext(fixture.Memory, for64Bit: true);
-                using var ctx = cpu.CreateExecutionContext(new ExceptionCallbacks());
+                using var ctx = cpu.CreateExecutionContext(callbacks);
 
-                void SetupState(int count)
-                {
-                    ctx.SetX(0, (ulong)count);
-                    ctx.SetX(1, DataBase);
-                    ctx.SetX(2, 0x1234_5678UL);
-                    ctx.SetX(3, 17UL);
-                    ctx.SetX(4, 0UL);
-                    ctx.SetX(5, 0UL);
-                    ctx.SetX(30, 0UL);
-                    ctx.SetX(31, StackTop);
-                    ctx.SetV(0, new V128(1.0f, 2.0f, 3.0f, 4.0f));
-                    ctx.SetV(1, new V128(0.25f, 0.5f, 0.75f, 1.0f));
-                    ctx.SetV(2, V128.Zero);
-                    ctx.SetV(3, new V128(1.0f, 1.0f, 1.0f, 1.0f));
-                    ctx.SetV(4, V128.Zero);
-                }
+                InitKernelRegisters(ctx, warmupIterations);
+                ctx.SetX(30, 0UL);
+                ctx.SetX(31, StackTop);
 
-                if (warmup)
-                {
-                    SetupState(500);
-                    cpu.Execute(ctx, CodeBase);
-                }
-
-                SetupState(iterations);
-                var sw = Stopwatch.StartNew();
                 cpu.Execute(ctx, CodeBase);
-                sw.Stop();
 
                 var gpr = new ulong[31];
                 for (int i = 0; i < 31; i++) gpr[i] = ctx.GetX(i);
@@ -715,8 +740,8 @@ namespace Ryujinx.Tests.Cpu
             }
 
             var tickSource = new TickSource(19_200_000);
-            var interpRes = RunOnEngine(new InterpreterEngine(tickSource), warmup: true);
-            var jitRes = RunOnEngine(new JitEngine(tickSource), warmup: true);
+            var interpRes = RunOnEngine(new InterpreterEngine(tickSource));
+            var jitRes = RunOnEngine(new JitEngine(tickSource));
 
             for (int i = 0; i < 31; i++)
             {
@@ -730,12 +755,14 @@ namespace Ryujinx.Tests.Cpu
             Assert.That(interpRes.mem0, Is.EqualTo(jitRes.mem0), "Guest RAM ulong mismatch");
             Assert.That(interpRes.memVec, Is.EqualTo(jitRes.memVec), "Guest RAM V128 mismatch");
 
-            double totalGuestInsns = iterations * 12.0 + 1.0;
+            double totalGuestInsns = measuredIterations * 12.0 + 1.0;
             double interpMips = totalGuestInsns / (Math.Max(interpRes.elapsedMs, 0.001) * 1000.0);
             double jitMips = totalGuestInsns / (Math.Max(jitRes.elapsedMs, 0.001) * 1000.0);
             double ratio = interpRes.elapsedMs / Math.Max(jitRes.elapsedMs, 0.0001);
 
             TestContext.Progress.WriteLine(
+                $"INTERPRETER_BENCHMARK: guestInsns={totalGuestInsns:F0} | Interpreter={interpRes.elapsedMs:F3} ms ({interpMips:F2} MIPS) | JitEngine={jitRes.elapsedMs:F3} ms ({jitMips:F2} MIPS) | JitSpeedup={ratio:F2}x");
+            Console.WriteLine(
                 $"INTERPRETER_BENCHMARK: guestInsns={totalGuestInsns:F0} | Interpreter={interpRes.elapsedMs:F3} ms ({interpMips:F2} MIPS) | JitEngine={jitRes.elapsedMs:F3} ms ({jitMips:F2} MIPS) | JitSpeedup={ratio:F2}x");
         }
 
