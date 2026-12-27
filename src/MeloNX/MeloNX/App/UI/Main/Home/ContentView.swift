@@ -18,6 +18,8 @@ struct ContentView: View {
     @State var showing = true
     @Binding var viewShown: Bool
     @State var date: Date?
+    @State private var pendingCrashReport: SwitchiumCrashReport?
+    @State private var crashLogCopied = false
 
     @StateObject var nativeSettings: NativeSettingsManager = .shared
 
@@ -77,6 +79,7 @@ struct ContentView: View {
             }
             .onAppear {
                 controllerManager.initAll()
+                checkPendingCrashReport()
                 let launcherMusicEnabled = nativeSettings.setting(
                     forKey: MusicSelectorView.launcherMusicEnabledKey,
                     default: SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled
@@ -139,6 +142,9 @@ struct ContentView: View {
                 }
                 .onDisappear {
                     gameHandler.showApp = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        checkPendingCrashReport()
+                    }
                 }
                 .interactiveDismissDisabled()
                 .environmentObject(gameHandler)
@@ -166,6 +172,12 @@ struct ContentView: View {
             } message: {
                 Text(gameHandler.startError ?? "")
             }
+            .sheet(item: $pendingCrashReport, onDismiss: {
+                SwitchiumCrashLogStore.acknowledgeAndClear(in: URL.documentsDirectory)
+                crashLogCopied = false
+            }) { report in
+                crashReportSheet(report)
+            }
             .fullScreenCover(isPresented: shouldCheckJITBinding) {
                 JITPopover() {}
                     .environmentObject(gameHandler)
@@ -185,6 +197,86 @@ struct ContentView: View {
                     }
                 }
             }
+    }
+
+    private func checkPendingCrashReport() {
+        if let report = SwitchiumCrashLogStore.loadPendingCrashReport(in: URL.documentsDirectory) {
+            pendingCrashReport = report
+        }
+    }
+
+    @ViewBuilder
+    private func crashReportSheet(_ report: SwitchiumCrashReport) -> some View {
+        iOSNav {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.title2)
+                        .foregroundColor(.orange)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Game Crashed")
+                            .font(.headline)
+                        Text(report.summary)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if report.pcHex != nil || report.opcodeHex != nil || report.cpuEngine != nil {
+                    HStack(spacing: 10) {
+                        if let pc = report.pcHex {
+                            Text("PC: \(pc)")
+                                .font(.caption2.monospaced())
+                        }
+                        if let op = report.opcodeHex {
+                            Text("Opcode: \(op)")
+                                .font(.caption2.monospaced())
+                        }
+                        if let eng = report.cpuEngine {
+                            Text("CPU: \(eng)")
+                                .font(.caption2.monospaced())
+                        }
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(.secondarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
+                ScrollView {
+                    Text(report.sanitizedBody)
+                        .font(.system(.caption2, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                }
+                .background(Color(.secondarySystemBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                HStack(spacing: 12) {
+                    Button {
+                        UIPasteboard.general.string = report.sanitizedBody
+                        crashLogCopied = true
+                    } label: {
+                        Label(crashLogCopied ? "Copied!" : "Copy Crash Log", systemImage: crashLogCopied ? "checkmark" : "doc.on.doc")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Close") {
+                        SwitchiumCrashLogStore.acknowledgeAndClear(in: URL.documentsDirectory)
+                        pendingCrashReport = nil
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding()
+            .navigationTitle("Crash Report")
+            .navigationBarTitleDisplayMode(.inline)
+        }
     }
 
     func checkJITAndRunGame(attempt: Int = 0) {

@@ -138,6 +138,7 @@ struct GameCardView: View {
                     .multilineTextAlignment(.leading)
                     .foregroundColor(.primary)
                     .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 
                 HStack {
@@ -182,7 +183,7 @@ struct GameCardView: View {
             Spacer()
         }
         .padding(12)
-        .frame(width: 174, height: 220)
+        .frame(width: 174, minHeight: 238, alignment: .top)
         .liquidGlass(cornerRadius: 16) {
             RoundedRectangle(cornerRadius: 16)
                 .fill(colorScheme == .dark ? Color(.systemGray6) : Color.white)

@@ -19,8 +19,9 @@ struct SettingsViewNew: View {
     
     @AppStorage("useTrollStore") var useTrollStore: Bool = false
     @AppStorage("OldView") var oldView = true
-    @AppStorage("LDN_MITM") var ldn = printAllIPv4Addresses().first ?? "Unknown"
+    @AppStorage("LDN_MITM") var ldn = "Unknown"
     @AppStorage("portal") var gamepo = false
+    @State private var networkInterfaces: [String] = []
     
     @Environment(\.colorScheme) var colorScheme
     @Environment(\.verticalSizeClass) var verticalSizeClass: UserInterfaceSizeClass?
@@ -267,7 +268,8 @@ struct SettingsViewNew: View {
                 }
             }
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.large)
+            .navigationBarTitleDisplayMode(.inline)
+            .ifAvailableSettingsVisibleNavBar()
             .onAppear(perform: loadSettings)
             .sheet(isPresented: $showDiagnostics) {
                 SwitchiumDiagnosticsSheet()
@@ -549,7 +551,7 @@ struct SettingsViewNew: View {
                 Divider()
                 SettingsToggle(isOn: config.enableDockedMode, icon: "dock.rectangle", label: "Docked Mode", infoMessage: "Docked mode makes the emulated system behave as a docked Nintendo Switch. This improves graphical fidelity in most games. Conversely, disabling this will make the emulated system behave as a handheld Nintendo Switch, reducing graphics quality but improving performance.\n\nLeave OFF if unsure.")
                 Divider()
-                SettingsToggle(isOn: config.macroHLE, icon: "gearshape", label: "Macro HLE", infoMessage: "High-level emulation of GPU Macro code.\n\nImproves performance, but may cause graphical glitches in some games.\n\nLeave OFF if unsure.")
+                SettingsToggle(isOn: config.macroHLE, icon: "gearshape", label: "Macro HLE", infoMessage: "High-level emulation of GPU Macro code.\n\nImproves performance in most games.\n\nLeave ON if unsure.")
                 Divider()
                 SettingsToggle(isOn: $melioraMemoryGovernor, icon: "speedometer", label: "Memory Governor", infoMessage: "Watches how much memory iOS still allows Meliora to use and trims texture caches early, so games are less likely to stutter or crash when memory runs low.\n\nTakes effect the next time a game starts.\n\nLeave ON if unsure.")
             }
@@ -835,7 +837,17 @@ struct SettingsViewNew: View {
     }
     
     private var cpuConfigCard: some View {
-        SettingsCard {
+        let selection = SwitchiumCpuModeSelection(rawValue: cpuExecutionModeRaw) ?? .auto
+        let effectiveCpu = SwitchiumCpuModePolicy.resolve(
+            selection: selection,
+            isMacHost: ProcessInfo.processInfo.isiOSAppOnMac,
+            hasGetTaskAllow: checkAppEntitlement("get-task-allow"),
+            hasDynamicCodesigning: checkAppEntitlement("dynamic-codesigning"),
+            isJITActive: ryujinx.jitenabled,
+            ignoreJITFlag: nativeSettingsManager.ignoreJIT.value
+        )
+
+        return SettingsCard {
             VStack(alignment: .leading, spacing: 16) {
                 Text("CPU Configuration")
                     .font(.headline)
@@ -848,7 +860,7 @@ struct SettingsViewNew: View {
 
                     Picker(selection: $cpuExecutionModeRaw) {
                         ForEach(SwitchiumCpuModeSelection.allCases) { mode in
-                            Text(mode.displayName).tag(mode.rawValue)
+                            Text(LocalizedStringKey(mode.shortDisplayName)).tag(mode.rawValue)
                         }
                     } label: {
                         EmptyView()
@@ -859,6 +871,19 @@ struct SettingsViewNew: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+
+                    if effectiveCpu.isInterpreter {
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "info.circle.fill")
+                                .font(.caption)
+                                .foregroundColor(SwitchiumTheme.warning(for: colorScheme))
+                                .padding(.top, 1)
+                            Text("JIT-less Interpreter active: Memory Manager is locked to SoftwarePageTable and PTC is disabled.")
+                                .font(.caption)
+                                .foregroundColor(SwitchiumTheme.warning(for: colorScheme))
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
                 }
 
                 Divider()
@@ -868,18 +893,26 @@ struct SettingsViewNew: View {
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                     
-                    Picker(selection: config.memoryManagerMode) {
+                    Picker(selection: effectiveCpu.isInterpreter ? .constant("SoftwarePageTable") : config.memoryManagerMode) {
                         ForEach(filteredMemoryModes, id: \.0) { key, displayName in
-                            Text(displayName).tag(key)
+                            Text(LocalizedStringKey(displayName)).tag(key)
                         }
                     } label: {
                         EmptyView()
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .disabled(effectiveCpu.isInterpreter)
                 }
                 
                 Divider()
-                SettingsToggle(isOn: config.disablePTC.reversed, icon: "cpu", label: "PTC", infoMessage: "Saves translated JIT functions so that they do not need to be translated every time the game loads.\n\nReduces stuttering and significantly speeds up boot times after the first boot of a game.\n\nLeave ON if unsure.")
+                SettingsToggle(
+                    isOn: effectiveCpu.isInterpreter ? .constant(false) : config.disablePTC.reversed,
+                    icon: "cpu",
+                    label: "PTC",
+                    infoMessage: "Saves translated JIT functions so that they do not need to be translated every time the game loads.\n\nReduces stuttering and significantly speeds up boot times after the first boot of a game.\n\nLeave ON if unsure."
+                )
+                .disabled(effectiveCpu.isInterpreter)
             }
         }
     }
@@ -1014,7 +1047,7 @@ struct SettingsViewNew: View {
                 )
                 
                 if #available(iOS 15.0, *) {
-                    TextField("Separate arguments with commas", text: binding)
+                    TextField("Comma-separated args", text: binding)
                         .font(.system(.body, design: .monospaced))
                         .textFieldStyle(.roundedBorder)
                         .textInputAutocapitalization(.none)
@@ -1029,7 +1062,7 @@ struct SettingsViewNew: View {
                         }
                         .focused($isArgumentsKeyboardVisible)
                 } else {
-                    TextField("Separate arguments with commas", text: binding)
+                    TextField("Comma-separated args", text: binding)
                         .font(.system(.body, design: .monospaced))
                         .textFieldStyle(.roundedBorder)
                         .disableAutocorrection(true)
@@ -1104,8 +1137,9 @@ struct SettingsViewNew: View {
                     labelWithIcon("Network Interface", iconName: "wifi")
                         .font(.headline)
                     
+                    let options = networkInterfaces.isEmpty ? [ldn] : networkInterfaces
                     Picker(selection: $ldn) {
-                        ForEach(printAllIPv4Addresses(), id: \.self) { option in
+                        ForEach(options, id: \.self) { option in
                             Text(option)
                         }
                     } label: {
@@ -1244,17 +1278,43 @@ struct SettingsViewNew: View {
                 
                 
                 let model = UIDevice.modelName
+                let hasAttach = ProcessInfo.processInfo.isiOSAppOnMac
+                    || checkAppEntitlement("get-task-allow")
+                    || checkAppEntitlement("dynamic-codesigning")
                 
-                if !model.contains("Mac") || !ProcessInfo.processInfo.isiOSAppOnMac {
+                if !hasAttach {
+                    SettingsToggle(
+                        isOn: .constant(false),
+                        icon: "light.strip.2",
+                        label: "Dual-Mapped JIT (iOS 26+ TXM)",
+                        infoMessage: "iOS 26+ TXM Dual-Mapped JIT. Disabled automatically when get-task-allow is absent (Distribution certificate)."
+                    )
+                    .disabled(true)
+                } else if !model.contains("Mac") || !ProcessInfo.processInfo.isiOSAppOnMac {
                     if #available(iOS 19, *) {
-                        SettingsToggle(isOn: .constant(true), icon: "light.strip.2", label: "Dual Mapped JIT", infoMessage: "iOS 26 JIT.")
-                            .disabled(true)
+                        SettingsToggle(
+                            isOn: .constant(true),
+                            icon: "light.strip.2",
+                            label: "Dual-Mapped JIT (iOS 26+ TXM)",
+                            infoMessage: "iOS 26+ TXM Dual-Mapped JIT."
+                        )
+                        .disabled(true)
                     } else {
-                        SettingsToggle(isOn: nativeSettingsManager.setting(forKey: "DUAL_MAPPED_JIT", default: false).projectedValue, icon: "light.strip.2", label: "Dual Mapped JIT", infoMessage: "iOS 26 / Non-TXM JIT.")
-                            .disabled(ProcessInfo.processInfo.hasTXM)
+                        SettingsToggle(
+                            isOn: nativeSettingsManager.setting(forKey: "DUAL_MAPPED_JIT", default: false).projectedValue,
+                            icon: "light.strip.2",
+                            label: "Dual-Mapped JIT (iOS 26+ TXM)",
+                            infoMessage: "iOS 26+ / Non-TXM JIT."
+                        )
+                        .disabled(ProcessInfo.processInfo.hasTXM)
                     }
                 } else {
-                    SettingsToggle(isOn: nativeSettingsManager.setting(forKey: "DUAL_MAPPED_JIT", default: false).projectedValue, icon: "light.strip.2", label: "Dual Mapped JIT", infoMessage: "iOS 26 JIT")
+                    SettingsToggle(
+                        isOn: nativeSettingsManager.setting(forKey: "DUAL_MAPPED_JIT", default: false).projectedValue,
+                        icon: "light.strip.2",
+                        label: "Dual-Mapped JIT (iOS 26+ TXM)",
+                        infoMessage: "iOS 26+ TXM JIT."
+                    )
                 }
                 
                 Divider()
@@ -1292,7 +1352,7 @@ struct SettingsViewNew: View {
     
     
     @ViewBuilder
-    private func labelWithIcon(_ text: String, iconName: String, flipimage: Bool? = nil) -> some View {
+    private func labelWithIcon(_ text: LocalizedStringKey, iconName: String, flipimage: Bool? = nil) -> some View {
         HStack(spacing: 8) {
             if iconName.hasSuffix(".svg") {
                 if let flipimage, flipimage {
@@ -1318,8 +1378,8 @@ struct SettingsViewNew: View {
         range: ClosedRange<Double>,
         step: Double,
         currentValue: Double,
-        minLabel: String,
-        maxLabel: String,
+        minLabel: LocalizedStringKey,
+        maxLabel: LocalizedStringKey,
         format: String = "%.2f"
     ) -> some View {
         VStack(spacing: 8) {
@@ -1368,6 +1428,14 @@ struct SettingsViewNew: View {
             settingsManager.loadSettings()
         } else {
             settingsManager.saveSettings()
+        }
+
+        if networkInterfaces.isEmpty {
+            let detected = printAllIPv4Addresses()
+            networkInterfaces = detected
+            if (ldn == "Unknown" || ldn.isEmpty), let first = detected.first {
+                ldn = first
+            }
         }
     }
     
@@ -1476,6 +1544,15 @@ func loadSettings() -> Ryujinx.Arguments? {
 // this code is used to enable the keyboard to be dismissed when scrolling if available on iOS 16+
 extension View {
     @ViewBuilder
+    func ifAvailableSettingsVisibleNavBar() -> some View {
+        if #available(iOS 16.0, *) {
+            self.toolbarBackground(.visible, for: .navigationBar)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
     func scrollDismissesKeyboardIfAvailable() -> some View {
         if #available(iOS 16.0, *) {
             self.scrollDismissesKeyboard(.interactively)
@@ -1580,12 +1657,9 @@ func printAllIPv4Addresses() -> [String] {
 
             if result == 0 {
                 let address = String(cString: hostname)
-                print("\(name): \(address)")
                 if !cool.contains(where: { $0.contains(address) }), address != "127.0.0.1" {
                     cool.append("\(name): \(address)")
                 }
-            } else {
-                print("\(name): Address lookup failed (\(result))")
             }
         }
 

@@ -27,6 +27,17 @@ public enum SwitchiumCpuModeSelection: String, CaseIterable, Codable, Identifiab
             return "JIT-less (Interpreter)"
         }
     }
+
+    public var shortDisplayName: String {
+        switch self {
+        case .auto:
+            return "Auto"
+        case .jit:
+            return "JIT"
+        case .interpreter:
+            return "JIT-less"
+        }
+    }
 }
 
 public enum SwitchiumResolvedCpuBackend: String, Equatable, Sendable {

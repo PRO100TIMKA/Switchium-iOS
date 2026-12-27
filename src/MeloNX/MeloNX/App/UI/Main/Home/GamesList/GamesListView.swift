@@ -176,7 +176,8 @@ struct GamesListView: View {
             .onAppear() {
                 scrollTo = gameHandler.currentGame
             }
-            .navigationTitle("Switchium Library")
+            .navigationTitle("Library")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 toolbarHandler()
             }

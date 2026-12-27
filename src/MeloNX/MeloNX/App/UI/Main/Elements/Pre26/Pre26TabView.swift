@@ -118,7 +118,7 @@ class Pre26TabBarController: UIViewController {
             containerView.topAnchor.constraint(equalTo: view.topAnchor),
             containerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             containerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            containerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            containerView.bottomAnchor.constraint(equalTo: tabBarContainer.topAnchor),
             
             tabBarContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tabBarContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -150,7 +150,7 @@ class Pre26TabBarController: UIViewController {
         imageView.translatesAutoresizingMaskIntoConstraints = false
         
         let label = UILabel()
-        label.text = title
+        label.text = NSLocalizedString(title, comment: "")
         label.font = .systemFont(ofSize: 12)
         label.textAlignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false

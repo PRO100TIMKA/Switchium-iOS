@@ -126,6 +126,7 @@ jobs:
             src/MeloNX/MeloNX/App/Core/Switchium/SwitchiumAudioLifecyclePolicy.swift \
             src/MeloNX/MeloNX/App/Core/Switchium/SwitchiumCpuModePolicy.swift \
             src/MeloNX/MeloNX/App/Core/Switchium/FPSModValidator.swift \
+            src/MeloNX/MeloNX/App/Core/Switchium/SwitchiumCrashLogStore.swift \
             tests/switchium-swift-tests/run_swift_tests.swift \
             -o build/switchium-swift-tests
           ./build/switchium-swift-tests

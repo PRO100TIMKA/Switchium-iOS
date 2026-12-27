@@ -92,7 +92,7 @@ class Ryujinx : ObservableObject {
         var enableTextureRecompression: Bool = true
         var additionalArgs: [String] = []
         var maxAnisotropy: Double = 1.0
-        var macroHLE: Bool = false
+        var macroHLE: Bool = true
         var ignoreMissingServices: Bool = false
         var expandRam: Bool = false
         var dfsIntegrityChecks: Bool = false

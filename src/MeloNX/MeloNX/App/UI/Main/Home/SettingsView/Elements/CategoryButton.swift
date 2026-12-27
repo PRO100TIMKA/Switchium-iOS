@@ -20,9 +20,12 @@ struct CategoryButton: View {
                     .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
                 Text(title)
                     .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundColor(isSelected ? .blue : .secondary)
-            .frame(width: 70, height: 56)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 74, minHeight: 56)
             .background(
                 RoundedRectangle(cornerRadius: 12)
                     .fill(isSelected ? Color.blue.opacity(0.15) : Color.clear)

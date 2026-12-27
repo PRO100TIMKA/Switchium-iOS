@@ -441,6 +441,32 @@ enum SwitchiumSwiftTests {
         expect(preset60Env["MELIORA_TARGET_FPS"] == "60" && preset60Env["MELIORA_FLOOR"] == "0.50" && preset60Env["MELIORA_ADAPTIVE_PROFILE"] == "max60",
                "Max 60 FPS preset sets 60 FPS pacing + 0.50 floor + max60 profile")
 
+        // 12. SwitchiumCrashLogStore tests (captures PC/opcode/engine & sanitizes before UI Copy)
+        let crashLogsDir = tempDir.appendingPathComponent("Logs", isDirectory: true)
+        try! FileManager.default.createDirectory(at: crashLogsDir, withIntermediateDirectories: true)
+        let crashFile = SwitchiumCrashLogStore.crashLogURL(in: tempDir)
+        let syntheticCrash = """
+        Switchium-iOS Crash Report (2026-12-27 12:00:00 UTC)
+        Summary: UndefinedInstructionException at 0x00000000094a29dc (opcode 0x0ea0ac02)
+        CPU Engine: Interpreter
+        Process: Application
+        PC: 0x00000000094a29dc
+        Opcode: 0x0ea0ac02
+        Path: /Users/secretuser/Desktop/game.nsp
+        """
+        try! syntheticCrash.write(to: crashFile, atomically: true, encoding: .utf8)
+
+        let loadedCrash = SwitchiumCrashLogStore.loadPendingCrashReport(in: tempDir)
+        expect(loadedCrash != nil, "SwitchiumCrashLogStore loads pending last-crash.log")
+        expect(loadedCrash?.pcHex == "0x00000000094a29dc" && loadedCrash?.opcodeHex == "0x0ea0ac02",
+               "SwitchiumCrashLogStore parses PC and opcode hex")
+        expect(loadedCrash?.cpuEngine == "Interpreter", "SwitchiumCrashLogStore parses active CPU engine")
+        expect(loadedCrash?.sanitizedBody.contains("secretuser") == false, "SwitchiumCrashLogStore sanitizes host paths")
+
+        SwitchiumCrashLogStore.acknowledgeAndClear(in: tempDir)
+        expect(SwitchiumCrashLogStore.loadPendingCrashReport(in: tempDir) == nil,
+               "SwitchiumCrashLogStore clears last-crash.log after acknowledgement")
+
         print("\nSwitchium Swift test summary: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)

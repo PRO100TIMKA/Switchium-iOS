@@ -21,7 +21,7 @@ enum SwitchiumAppearanceMode: String, CaseIterable, Identifiable {
         case .system: return "System"
         case .light: return "Light"
         case .dark: return "Dark"
-        case .oled: return "OLED Dark"
+        case .oled: return "OLED"
         }
     }
 
