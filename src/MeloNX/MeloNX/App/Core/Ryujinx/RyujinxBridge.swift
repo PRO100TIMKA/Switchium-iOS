@@ -75,6 +75,22 @@ final class RyujinxBridge {
         Int(SN_switchium_active_cpu_mode())
     }
 
+    static var liveP50Ms: Float {
+        SN_switchium_live_p50_ms()
+    }
+
+    static var liveP95Ms: Float {
+        SN_switchium_live_p95_ms()
+    }
+
+    static var liveOnePercentLowFps: Float {
+        SN_switchium_live_1p_low_fps()
+    }
+
+    static var liveResScale: Float {
+        SN_switchium_live_res_scale()
+    }
+
     static func stopEmulation() {
         SN_stop_emulation()
     }
@@ -237,6 +253,18 @@ func SN_switchium_set_audio_paused(_ shouldPause: Bool)
 
 @_silgen_name("switchium_active_cpu_mode")
 func SN_switchium_active_cpu_mode() -> Int32
+
+@_silgen_name("switchium_live_p50_ms")
+func SN_switchium_live_p50_ms() -> Float
+
+@_silgen_name("switchium_live_p95_ms")
+func SN_switchium_live_p95_ms() -> Float
+
+@_silgen_name("switchium_live_1p_low_fps")
+func SN_switchium_live_1p_low_fps() -> Float
+
+@_silgen_name("switchium_live_res_scale")
+func SN_switchium_live_res_scale() -> Float
 
 @_silgen_name("stop_emulation")
 func SN_stop_emulation()

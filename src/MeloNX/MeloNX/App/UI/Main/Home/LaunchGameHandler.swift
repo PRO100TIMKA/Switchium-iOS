@@ -15,6 +15,7 @@ class LaunchGameHandler: ObservableObject {
     @Published var showApp: Bool = true
     @Published var isPortrait: Bool = true
     @Published var startError: String? = nil
+    @Published var nextLaunchDisablesMods: Bool = false
     @AppStorage("gametorun") var gametorun: String = ""
     @AppStorage("gametorun-date") var gametorunDate: String = ""
     
@@ -110,6 +111,11 @@ class LaunchGameHandler: ObservableObject {
         }
     }
     
+    func launchWithoutMods(_ game: Game) {
+        nextLaunchDisablesMods = true
+        currentGame = game
+    }
+
     func startGame() {
         ryujinx.checkForJIT()
         let resolution = resolveCpuMode()
@@ -133,7 +139,12 @@ class LaunchGameHandler: ObservableObject {
         
         guard let currentGame else { return }
 
-        let jitReady = configureEnvironmentVariables(resolution: resolution)
+        let disableModsForRun = nextLaunchDisablesMods
+        nextLaunchDisablesMods = false
+        setenv("SWITCHIUM_DISABLE_MODS", disableModsForRun ? "1" : "0", 1)
+
+        let preset = SwitchiumPerformancePreset.load(for: currentGame.titleId)
+        let jitReady = configureEnvironmentVariables(resolution: resolution, preset: preset)
         if !resolution.isInterpreter && !jitReady && !nativeSettings.ignoreJIT.value && !ProcessInfo.processInfo.isiOSAppOnMac {
             let titleName = currentGame.titleName
             self.currentGame = nil
@@ -172,7 +183,10 @@ class LaunchGameHandler: ObservableObject {
     }
     
     @discardableResult
-    private func configureEnvironmentVariables(resolution: SwitchiumCpuModeResolution) -> Bool {
+    private func configureEnvironmentVariables(
+        resolution: SwitchiumCpuModeResolution,
+        preset: SwitchiumPerformancePreset = .default
+    ) -> Bool {
         // Meliora experimental toggles (UserDefaults); also applied in
         // MeloNXApp.setupEnvironment() before MoltenVK first initializes.
         let threadQoS = UserDefaults.standard.object(forKey: "melioraThreadQoS") as? Bool ?? true
@@ -184,6 +198,13 @@ class LaunchGameHandler: ObservableObject {
 
         let target30 = UserDefaults.standard.bool(forKey: "melioraTarget30")
         setenv("MELIORA_TARGET_FPS", target30 ? "30" : "60", 1)
+        setenv("MELIORA_ADAPTIVE_PROFILE", "default", 1)
+        unsetenv("MELIORA_FLOOR")
+
+        // Apply per-game Heavy 3D / Zelda 30-60 FPS preset overrides when selected.
+        for (key, value) in preset.environmentOverrides {
+            setenv(key, value, 1)
+        }
 
         let melioraSmooth = UserDefaults.standard.bool(forKey: "melioraSmooth")
         setenv("MELIORA_SMOOTH", melioraSmooth ? "1" : "0", 1)

@@ -513,6 +513,12 @@ public struct SafeZIPInspector {
             return (["exefs"] + tail.dropFirst()).joined(separator: "/").lowercased()
         }
 
+        if let cheatsIndex = components.firstIndex(where: { $0.caseInsensitiveCompare("cheats") == .orderedSame }) {
+            let tail = components[cheatsIndex...]
+            guard tail.count > 1 else { return nil }
+            return (["cheats"] + tail.dropFirst()).joined(separator: "/").lowercased()
+        }
+
         return (["romfs"] + components).joined(separator: "/").lowercased()
     }
 

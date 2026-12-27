@@ -294,6 +294,38 @@ namespace Ryujinx.HLE.HOS
             }
 
             AddModsFromDirectory(mods, applicationDir, modMetadata);
+
+            // Switchium: honor explicit user priority order from mods.json (index 0 = highest priority).
+            if (modMetadata.Mods is { Count: > 0 })
+            {
+                Dictionary<string, int> priorityByPath = new(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < modMetadata.Mods.Count; i++)
+                {
+                    string modPath = modMetadata.Mods[i]?.Path;
+                    if (!string.IsNullOrEmpty(modPath) && !priorityByPath.ContainsKey(modPath))
+                    {
+                        priorityByPath[modPath] = i;
+                    }
+                }
+
+                int GetPriority(Mod<DirectoryInfo> m)
+                {
+                    string parentPath = m.Path?.Parent?.FullName ?? string.Empty;
+                    return priorityByPath.TryGetValue(parentPath, out int idx) ? idx : int.MaxValue;
+                }
+
+                mods.RomfsDirs.Sort((a, b) =>
+                {
+                    int cmp = GetPriority(a).CompareTo(GetPriority(b));
+                    return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+                });
+
+                mods.ExefsDirs.Sort((a, b) =>
+                {
+                    int cmp = GetPriority(a).CompareTo(GetPriority(b));
+                    return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name);
+                });
+            }
         }
 
         public static void QueryContentsDir(ModCache mods, DirectoryInfo contentsDir, ulong applicationId, ulong[] installedDlcs)
@@ -466,6 +498,12 @@ namespace Ryujinx.HLE.HOS
         public void CollectMods(IEnumerable<ulong> applications, params string[] searchDirPaths)
         {
             Clear();
+
+            if (Environment.GetEnvironmentVariable("SWITCHIUM_DISABLE_MODS") == "1")
+            {
+                Logger.Notice.Print(LogClass.ModLoader, "[Switchium] Safe Launch (No Mods) active — skipping all mods and patches for this session.");
+                return;
+            }
 
             foreach (ulong applicationId in applications)
             {
@@ -765,6 +803,11 @@ namespace Ryujinx.HLE.HOS
         internal static void EnableCheats(ulong applicationId, TamperMachine tamperMachine)
         {
             DirectoryInfo contentDirectory = FindApplicationDir(new DirectoryInfo(Path.Combine(GetModsBasePath(), AmsContentsDir)), $"{applicationId:x16}");
+            if (contentDirectory == null)
+            {
+                return;
+            }
+
             string enabledCheatsPath = Path.Combine(contentDirectory.FullName, CheatDir, "enabled.txt");
             string[] enabledCheats = Array.Empty<string>();
 

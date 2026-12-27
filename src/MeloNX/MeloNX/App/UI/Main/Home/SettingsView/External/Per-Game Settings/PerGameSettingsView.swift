@@ -133,6 +133,7 @@ struct PerGameSettingsView: View {
     @Environment(\.horizontalSizeClass) var horizontalSizeClass: UserInterfaceSizeClass?
     
     @State private var selectedCategory: PerSettingsCategory = .graphics
+    @State private var selectedPreset: SwitchiumPerformancePreset = .default
     
     @StateObject var metalHudEnabler = MTLHud.shared
     
@@ -238,6 +239,7 @@ struct PerGameSettingsView: View {
                         dismiss()
                         settingsManager.config[titleId] = nil
                         settingsManager.saveSettings()
+                        SwitchiumPerformancePreset.save(.default, for: titleId)
                     }
                 }
             }
@@ -256,6 +258,7 @@ struct PerGameSettingsView: View {
                     settingsManager.config[titleId] = Ryujinx.Arguments()
                     settingsManager.debouncedSave()
                 }
+                selectedPreset = SwitchiumPerformancePreset.load(for: titleId)
             }
         }
     }
@@ -264,6 +267,37 @@ struct PerGameSettingsView: View {
     
     private var graphicsSettings: some View {
         SettingsSection(title: "Graphics & Performance") {
+            // Heavy 3D / Zelda 30-60 FPS preset card
+            SettingsCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    labelWithIcon("Performance Preset (Zelda / Heavy 3D)", iconName: "flame.fill")
+                        .font(.headline)
+
+                    Picker(selection: $selectedPreset) {
+                        ForEach(SwitchiumPerformancePreset.allCases) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    } label: {
+                        EmptyView()
+                    }
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .onChange(of: selectedPreset) { newPreset in
+                        applyPerformancePreset(newPreset)
+                    }
+
+                    Text(selectedPreset.summaryDescription)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Text("Note: 30–60 FPS in heavy 3D games like Zelda requires JIT mode (get-task-allow + StikDebug). Pure JIT-less Interpreter is intended for homebrew and 2D/indie titles.")
+                        .font(.caption2)
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
             // Resolution scale card
             SettingsCard {
                 VStack(alignment: .leading, spacing: 12) {
@@ -613,6 +647,25 @@ struct PerGameSettingsView: View {
     func getGPUInfo() -> String? {
         let device = MTLCreateSystemDefaultDevice()
         return device?.name
+    }
+
+    private func applyPerformancePreset(_ preset: SwitchiumPerformancePreset) {
+        SwitchiumPerformancePreset.save(preset, for: titleId)
+        guard preset != .default else { return }
+
+        var cfg = settingsManager.config[titleId] ?? Ryujinx.Arguments()
+        if let scale = preset.recommendedResolutionScale {
+            cfg.resscale = scale
+        }
+        if let docked = preset.recommendedDockedMode {
+            cfg.enableDockedMode = docked
+        }
+        cfg.enableShaderCache = true
+        cfg.enableTextureRecompression = true
+        cfg.disablevsync = false
+        cfg.macroHLE = (preset == .max60)
+        settingsManager.config[titleId] = cfg
+        settingsManager.debouncedSave()
     }
     
     @ViewBuilder

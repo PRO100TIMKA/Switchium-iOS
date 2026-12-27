@@ -857,6 +857,30 @@ namespace Ryujinx.Headless.SDL2
             return (int)ActiveCpuEngineState.Current;
         }
 
+        [UnmanagedCallersOnly(EntryPoint = "switchium_live_p50_ms")]
+        public static float GetLiveP50MsNative()
+        {
+            return AdaptivePerformance.LiveP50Ms;
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "switchium_live_p95_ms")]
+        public static float GetLiveP95MsNative()
+        {
+            return AdaptivePerformance.LiveP95Ms;
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "switchium_live_1p_low_fps")]
+        public static float GetLiveOnePercentLowFpsNative()
+        {
+            return AdaptivePerformance.LiveOnePercentLowFps;
+        }
+
+        [UnmanagedCallersOnly(EntryPoint = "switchium_live_res_scale")]
+        public static float GetLiveResScaleNative()
+        {
+            return AdaptivePerformance.LiveResScale;
+        }
+
         [UnmanagedCallersOnly(EntryPoint = "pause_emulation")]
         public static void PauseEmulation(bool shouldPause)
         {

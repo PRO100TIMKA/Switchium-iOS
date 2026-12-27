@@ -195,7 +195,9 @@ struct GamesListView: View {
                 case .update(let game):
                     UpdateManagerSheet(game: game)
                 case .mods(let game):
-                    ModsManagerSheet(game: game)
+                    ModsManagerSheet(game: game) { safeGame in
+                        gameHandler.launchWithoutMods(safeGame)
+                    }
                 case .account:
                     AccountManagerView()
                 case .diagnostics:
@@ -280,6 +282,12 @@ struct GamesListView: View {
                     gameHandler.currentGame = game
                 } label: {
                     Label("Play Now", systemImage: "play.fill")
+                }
+
+                Button {
+                    gameHandler.launchWithoutMods(game)
+                } label: {
+                    Label("Safe Launch (No Mods)", systemImage: "shield.checkered")
                 }
                 
                 Button {

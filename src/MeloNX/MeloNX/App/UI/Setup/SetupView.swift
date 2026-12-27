@@ -135,6 +135,7 @@ struct SetupView: View {
         let okColor = SwitchiumTheme.ok(for: colorScheme)
         let warnColor = SwitchiumTheme.warning(for: colorScheme)
         let errColor = SwitchiumTheme.error(for: colorScheme)
+        let accentColor = SwitchiumTheme.accent(for: colorScheme)
         let hasAttach = runtimeSnapshot.isMacHost || runtimeSnapshot.hasGetTaskAllow || runtimeSnapshot.hasDynamicCodesigning
         let hasMem = runtimeSnapshot.isMacHost || runtimeSnapshot.hasIncreasedMemoryLimit
 
@@ -156,7 +157,8 @@ struct SetupView: View {
                     title: "get-task-allow",
                     ok: hasAttach,
                     okColor: okColor,
-                    failColor: errColor
+                    failColor: warnColor,
+                    warningIcon: true
                 )
                 entitlementPill(
                     title: "increased-memory-limit",
@@ -173,10 +175,29 @@ struct SetupView: View {
             }
 
             if !hasAttach {
-                Text("Personal Development certificate required: Distribution certificates without get-task-allow block StikDebug JIT attach. Re-sign preserving get-task-allow and increased-memory-limit.")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundColor(warnColor)
+                            .padding(.top, 1)
+                        Text("get-task-allow missing — JIT unavailable")
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(warnColor)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    HStack(alignment: .top, spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.caption)
+                            .foregroundColor(accentColor)
+                            .padding(.top, 1)
+                        Text("JIT-less Mode (Interpreter) is active: suitable for homebrew, 2D/indie, and light titles. For heavy 3D games like Zelda (30–60 FPS), use a Development profile with get-task-allow + StikDebug (e.g. free Apple ID via SideStore / AltStore / PlumeImpactor).")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             } else if !hasMem {
                 Text("increased-memory-limit is missing. Preserve this entitlement in Feather / Sideloadly / PlumeImpactor / SideStore / AltStore to prevent iOS Jetsam crashes.")
                     .font(.caption)
@@ -217,9 +238,15 @@ struct SetupView: View {
         .switchiumCardSurface(cornerRadius: 12)
     }
 
-    private func entitlementPill(title: String, ok: Bool, okColor: Color, failColor: Color) -> some View {
+    private func entitlementPill(
+        title: String,
+        ok: Bool,
+        okColor: Color,
+        failColor: Color,
+        warningIcon: Bool = false
+    ) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: ok ? "checkmark.circle.fill" : "xmark.circle.fill")
+            Image(systemName: ok ? "checkmark.circle.fill" : (warningIcon ? "exclamationmark.triangle.fill" : "xmark.circle.fill"))
                 .font(.caption2)
             Text(title)
                 .font(.caption2.monospaced())
@@ -323,74 +350,79 @@ struct SetupView: View {
 
     @ViewBuilder
     private func iPhoneSetupView() -> some View {
-        ZStack {
-            SwitchiumTheme.pageBackground(colorScheme: colorScheme, mode: mode)
-                .ignoresSafeArea()
+        ScrollView {
+            VStack(spacing: 14) {
+                VStack(spacing: 10) {
+                    appIconHeader(size: 72, cornerRadius: 18)
 
-            VStack(spacing: 0) {
-                ScrollView {
-                    VStack(spacing: 16) {
-                        appIconHeader(size: 108, cornerRadius: 24)
-                            .padding(.top, 16)
-
-                        Text("Welcome to Switchium!")
-                            .font(.largeTitle)
-                            .fontWeight(.bold)
-                            .foregroundColor(.primary)
-                            .multilineTextAlignment(.center)
-                            .onTapGesture(count: 2) {
-                                showSkipAlert = true
-                            }
-
-                        entitlementStatusCard
-
-                        setupStep(
-                            title: "Import Keys",
-                            description: "Add your encryption keys\n(prod.keys, optional title.keys)",
-                            systemImage: "key.fill",
-                            isCompleted: keysImported,
-                            action: { isImportingKeys = true }
-                        )
-
-                        setupStep(
-                            title: "Add Firmware",
-                            description: "Install Nintendo Switch firmware\n(Firmware.zip or folder — validated before install)",
-                            systemImage: "square.and.arrow.down",
-                            isCompleted: firmImported,
-                            isEnabled: keysImported && !isInstallingFirmware,
-                            action: { isImportingFirmware = true }
-                        )
-
-                        firmwareCompatibilityHint
-
-                        if isInstallingFirmware {
-                            installingProgressRow
+                    Text("Welcome to Switchium!")
+                        .font(.title2.weight(.bold))
+                        .foregroundColor(.primary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .onTapGesture(count: 2) {
+                            showSkipAlert = true
                         }
-                    }
-                    .padding()
                 }
+                .padding(.top, 12)
+                .padding(.bottom, 2)
 
-                VStack {
-                    Button(action: attemptFinishSetup) {
-                        Text("Let's Go!")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(
-                                canFinishSetup
-                                    ? SwitchiumTheme.accent(for: colorScheme)
-                                    : SwitchiumTheme.accent(for: colorScheme).opacity(0.35)
-                            )
-                            .foregroundColor(.white)
-                            .cornerRadius(12)
-                    }
-                    .disabled(!canFinishSetup)
-                    .padding()
+                entitlementStatusCard
+
+                setupStep(
+                    title: "Import Keys",
+                    description: "Add your encryption keys\n(prod.keys, optional title.keys)",
+                    systemImage: "key.fill",
+                    isCompleted: keysImported,
+                    action: { isImportingKeys = true }
+                )
+
+                setupStep(
+                    title: "Add Firmware",
+                    description: "Install Nintendo Switch firmware\n(Firmware.zip or folder — validated before install)",
+                    systemImage: "square.and.arrow.down",
+                    isCompleted: firmImported,
+                    isEnabled: keysImported && !isInstallingFirmware,
+                    action: { isImportingFirmware = true }
+                )
+
+                firmwareCompatibilityHint
+
+                if isInstallingFirmware {
+                    installingProgressRow
                 }
             }
-            .navigationTitle("Setup")
-            .navigationBarTitleDisplayMode(.inline)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 20)
         }
+        .background(
+            SwitchiumTheme.pageBackground(colorScheme: colorScheme, mode: mode)
+                .ignoresSafeArea()
+        )
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 0) {
+                Button(action: attemptFinishSetup) {
+                    Text("Let's Go!")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(
+                            canFinishSetup
+                                ? SwitchiumTheme.accent(for: colorScheme)
+                                : SwitchiumTheme.accent(for: colorScheme).opacity(0.35)
+                        )
+                        .foregroundColor(.white)
+                        .cornerRadius(12)
+                }
+                .disabled(!canFinishSetup)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+            }
+            .background(.ultraThinMaterial)
+        }
+        .navigationTitle("Setup")
+        .navigationBarTitleDisplayMode(.inline)
+        .ifAvailableVisibleNavBar()
     }
 
     private func appIconHeader(size: CGFloat, cornerRadius: CGFloat) -> some View {
@@ -761,5 +793,16 @@ struct SetupView: View {
         }
 
         return iconFileName
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func ifAvailableVisibleNavBar() -> some View {
+        if #available(iOS 16.0, *) {
+            self.toolbarBackground(.visible, for: .navigationBar)
+        } else {
+            self
+        }
     }
 }

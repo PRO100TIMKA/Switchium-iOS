@@ -96,8 +96,9 @@ struct SwitchiumDiagnosticsSheet: View {
             diagRow("Device", snapshot.deviceModel)
             diagRow("OS", snapshot.osVersion)
             diagRow("TXM (iOS 26+ brk #0x69)", snapshot.hasTXM ? "Detected" : "Not detected")
+            diagRow("CPU Mode Setting", UserDefaults.standard.string(forKey: SwitchiumCpuModeSelection.storageKey) ?? "Auto")
             diagRow("CS_DEBUGGED", snapshot.isCSDebugged ? "YES" : "NO")
-            diagRow("get-task-allow", snapshot.hasGetTaskAllow ? "Present" : "Missing", highlight: snapshot.hasGetTaskAllow ? .ok : .error)
+            diagRow("get-task-allow", snapshot.hasGetTaskAllow ? "Present" : "Missing (JIT-less Interpreter)", highlight: snapshot.hasGetTaskAllow ? .ok : .warning)
             diagRow("increased-memory-limit", snapshot.hasIncreasedMemoryLimit ? "Enabled" : "Missing", highlight: snapshot.hasIncreasedMemoryLimit ? .ok : .error)
             diagRow("extended-virtual-addressing", snapshot.hasExtendedVirtualAddressing ? "Enabled" : "Not present", highlight: snapshot.hasExtendedVirtualAddressing ? .ok : .neutral)
             diagRow("Physical RAM", "\(snapshot.physicalRAMMB) MB")
@@ -298,7 +299,7 @@ struct SwitchiumDiagnosticsSheet: View {
                 return "get-task-allow is present, but increased-memory-limit is missing. Re-sign while preserving increased-memory-limit so iOS Jetsam does not terminate heavy Switch games."
             }
         case .missingGetTaskAllow:
-            return "This binary is missing get-task-allow (typical of Distribution certificates or signers that strip debug entitlements). StikDebug cannot attach JIT without get-task-allow. Re-sign using a Personal Development certificate / provisioning profile in Feather, PlumeImpactor, Sideloadly, SideStore, AltStore, or Xcode while preserving get-task-allow and increased-memory-limit."
+            return "get-task-allow is missing (typical of Distribution certificates via Feather). JIT-less Mode (Interpreter) is active automatically for homebrew, 2D/indie, and light games. For heavy 3D games like Zelda (30–60 FPS), sign with a Development certificate / free Apple ID via SideStore, AltStore, or PlumeImpactor preserving get-task-allow + increased-memory-limit and attach StikDebug."
         }
     }
 }

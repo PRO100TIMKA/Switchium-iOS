@@ -2,59 +2,44 @@ using Ryujinx.Graphics.Gpu;
 using Ryujinx.HLE.HOS.Services.SurfaceFlinger;
 using System;
 using System.Diagnostics;
+using System.Globalization;
+using System.Threading;
 
 namespace Ryujinx.Headless.SDL2
 {
     /// <summary>
-    /// Meliora Adaptive Engine: a closed-loop render scale controller driven by the
-    /// render loop itself.
+    /// Meliora Adaptive Engine (Switchium-iOS tuned for iPhone 17 Pro Max 120 Hz ProMotion):
+    /// closed-loop render scale controller + live frame-time percentile telemetry
+    /// (p50, p95, 1% low FPS, active render scale) for the in-game Performance Overlay.
     ///
-    /// Every presented frame contributes its present-to-present interval to a ring
-    /// buffer. Once per window (~1.6s at 60 FPS) the controller evaluates the median
-    /// frame time against the pacing target. The median, not the 95th percentile, is
-    /// the gate: single slow frames (shader compiles, allocations) are not fixable by
-    /// lowering the resolution, and the GPU thread busy fraction is polluted by the
-    /// same stalls, so only a sustained median slowdown backed by a saturated GPU
-    /// thread justifies a step down.
-    ///
-    /// After three consecutive slow, GPU-bound windows it steps the internal render
-    /// scale down (x0.95, floor x0.90 of the scale the game was started with, never
-    /// below 0.5x absolute, MELIORA_FLOOR overrides as an absolute scale), at most one
-    /// step per 5s. A step that would land within 0.01 of the floor snaps to the floor,
-    /// so the controller never creates a pointless 0.9025x intermediate value.
-    /// After ~8s of clean windows with an unloaded GPU thread it climbs back towards
-    /// the starting scale, one step per 8s, but only while the process has at least
-    /// 384 MB available (or the platform has not reported a value yet). Slow windows
-    /// with an idle GPU thread are logged as CPU-bound and deliberately left alone;
-    /// they do not reset the climb.
-    ///
-    /// Only <see cref="GraphicsConfig.ResScale"/> is written: the scale the game was
-    /// started with is the ceiling, no profile is touched, and the controller always
-    /// climbs home when the load passes. Every decision is logged under
-    /// "[Meliora] adaptive:" so a game log shows exactly what the controller saw.
+    /// Supports per-game profiles re-read on every <see cref="ResetSession"/>:
+    /// - <c>balanced30</c>: 33.3 ms target (4 ticks @ 120 Hz), 48-frame window (~1.6s),
+    ///   fast step-down (2 windows, 2.5s cooldown), floor 0.65x (or MELIORA_FLOOR).
+    /// - <c>max60</c>: 16.7 ms target (2 ticks @ 120 Hz), 64-frame window (~1.07s),
+    ///   fast step-down (2 windows, 2.0s cooldown), floor 0.50x handheld with smooth hysteresis step-up.
+    /// - <c>default</c>: classic Meliora profile (96-frame window, 3 windows, 0.90x relative floor).
     /// </summary>
     public static class AdaptivePerformance
     {
-        private const int WindowSize = 96;               // samples per evaluation window
+        private const int MaxWindowSize = 96;
+        private const int LiveWindowSize = 60;           // ~1s at 60 FPS / 2s at 30 FPS for live overlay stats
         private const int WarmupPresents = 90;           // shader cache load and first-frame spikes
-        private const int WarmupMs = 5000;               // same, as a minimum wall-clock time
-        private const double MedianTolerance = 1.05;     // the sustained rate may sit this far above the target before acting
-        private const int FailWindowsToStepDown = 3;     // ~5s of sustained GPU-bound slowness
-        private const int PassWindowsToStepUp = 5;       // ~8s of clean windows at the current scale
-        private const int DownCooldownMs = 5000;         // max one down-step per 5s
-        private const int UpCooldownMs = 8000;           // max one up-step per 8s
-        private const float DownStep = 0.95f;            // each down-step, cumulative
-        private const float FloorFraction = 0.90f;       // floor relative to the starting scale
-        private const float AbsoluteFloor = 0.5f;
-        private const float UpStep = 1.06f;
-        private const double GpuBusyForDownStep = 0.75;  // GPU thread busy fraction that means GPU-bound
-        private const double GpuBusyForUpStep = 0.50;    // don't climb while the GPU thread is busier than this
+        private const int WarmupMs = 5000;               // minimum wall-clock warmup
+        private const double MedianTolerance = 1.05;     // sustained rate tolerance above target before acting
+        private const int PassWindowsToStepUp = 5;       // smooth hysteresis before climbing back up
+        private const int UpCooldownMs = 8000;           // max one up-step per 8s (prevents resolution jitter)
+        private const float FloorFraction = 0.90f;       // default profile relative floor
+        private const float AbsoluteFloor = 0.50f;
+        private const float UpStep = 1.05f;
+        private const double GpuBusyForDownStep = 0.72;  // GPU thread busy fraction that means GPU-bound
+        private const double GpuBusyForUpStep = 0.50;    // don't climb while GPU thread is busier than this
         private const double GpuIdleForCpuBoundLog = 0.35;
-        private const long UpStepMinAvailableBytes = 384L * 1024 * 1024; // don't climb into memory pressure
-        private const double MaxSampleMs = 100;          // clamp: pauses and loads are not frame times
-        private const int LogEveryWindows = 6;           // periodic status line, ~10s apart
+        private const long UpStepMinAvailableBytes = 384L * 1024 * 1024;
+        private const double MaxSampleMs = 100.0;
+        private const int LogEveryWindows = 6;
 
-        private static readonly double[] _intervals = new double[WindowSize];
+        private static readonly double[] _intervals = new double[MaxWindowSize];
+        private static readonly double[] _liveRing = new double[LiveWindowSize];
 
         private static bool _announced;
         private static bool _enabledCache;
@@ -78,20 +63,27 @@ namespace Ryujinx.Headless.SDL2
         private static float _startScale = -1f;
         private static float _scale = -1f;
 
-        // Optional absolute floor override (MELIORA_FLOOR, e.g. 0.75); 0 = use FloorFraction.
-        private static readonly float _floorOverride = ParseFloorOverride();
+        // Per-session profile parameters (re-read on ResetSession so per-game presets apply without app restart).
+        private static float _floorOverride;
+        private static int _activeWindowSize = MaxWindowSize;
+        private static int _failWindowsToStepDown = 3;
+        private static int _downCooldownMs = 5000;
+        private static float _downStep = 0.95f;
+        private static string _activeProfileName = "default";
 
-        /// <summary>
-        /// Meliora: clears all per-game controller state. Called once per game launch,
-        /// at the start of a new session's render loop.
-        ///
-        /// The class is static because there is one render loop per process, but a game
-        /// can be stopped and another started inside the same app run: without the
-        /// reset the next game would skip the warmup, and if the previous game ended
-        /// with a lowered scale while startup code already reset ResScale, the
-        /// controller would believe the new game started low and "step up" to a value
-        /// the user never chose.
-        /// </summary>
+        // Live telemetry ring & atomically published stats read by Swift PerformanceOverlay.
+        private static int _liveRingWriteIdx;
+        private static int _liveRingCount;
+        private static int _liveSamplesSinceUpdate;
+        private static int _liveP50Bits;
+        private static int _liveP95Bits;
+        private static int _liveOnePercentLowFpsBits;
+
+        public static float LiveP50Ms => BitConverter.Int32BitsToSingle(Volatile.Read(ref _liveP50Bits));
+        public static float LiveP95Ms => BitConverter.Int32BitsToSingle(Volatile.Read(ref _liveP95Bits));
+        public static float LiveOnePercentLowFps => BitConverter.Int32BitsToSingle(Volatile.Read(ref _liveOnePercentLowFpsBits));
+        public static float LiveResScale => GraphicsConfig.ResScale;
+
         public static void ResetSession()
         {
             _announced = false;
@@ -109,13 +101,58 @@ namespace Ryujinx.Headless.SDL2
             _lastCpuBoundLogMs = 0;
             _startScale = -1f;
             _scale = -1f;
+
+            _liveRingWriteIdx = 0;
+            _liveRingCount = 0;
+            _liveSamplesSinceUpdate = 0;
+            Volatile.Write(ref _liveP50Bits, 0);
+            Volatile.Write(ref _liveP95Bits, 0);
+            Volatile.Write(ref _liveOnePercentLowFpsBits, 0);
+
+            ReloadProfileFromEnvironment();
         }
 
-        /// <summary>
-        /// Meliora: the smallest scale the controller may step down to for a game that
-        /// started at <paramref name="startScale"/>. MELIORA_FLOOR overrides the default
-        /// fraction with an absolute scale (clamped into [AbsoluteFloor, startScale]).
-        /// </summary>
+        private static void ReloadProfileFromEnvironment()
+        {
+            _floorOverride = ParseFloorOverride();
+            string profile = (Environment.GetEnvironmentVariable("MELIORA_ADAPTIVE_PROFILE") ?? "default").Trim().ToLowerInvariant();
+
+            switch (profile)
+            {
+                case "balanced30":
+                    _activeProfileName = "balanced30";
+                    _activeWindowSize = 48;          // ~1.6s at 30 FPS
+                    _failWindowsToStepDown = 2;      // ~3.2s fast reaction
+                    _downCooldownMs = 2500;
+                    _downStep = 0.93f;
+                    if (_floorOverride <= 0f)
+                    {
+                        _floorOverride = 0.65f;
+                    }
+                    break;
+
+                case "max60":
+                    _activeProfileName = "max60";
+                    _activeWindowSize = 64;          // ~1.07s at 60 FPS
+                    _failWindowsToStepDown = 2;      // ~2.1s fast reaction for heavy 3D GPU bursts
+                    _downCooldownMs = 2000;
+                    _downStep = 0.92f;
+                    if (_floorOverride <= 0f)
+                    {
+                        _floorOverride = AbsoluteFloor; // 0.50x handheld floor
+                    }
+                    break;
+
+                default:
+                    _activeProfileName = "default";
+                    _activeWindowSize = MelioraFramePacing.TargetHz <= 30 ? 48 : MaxWindowSize;
+                    _failWindowsToStepDown = 3;
+                    _downCooldownMs = 5000;
+                    _downStep = 0.95f;
+                    break;
+            }
+        }
+
         private static float GetFloorScale(float startScale)
         {
             if (_floorOverride > 0f)
@@ -130,7 +167,7 @@ namespace Ryujinx.Headless.SDL2
         {
             string raw = Environment.GetEnvironmentVariable("MELIORA_FLOOR");
 
-            if (float.TryParse(raw, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float value) &&
+            if (float.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out float value) &&
                 value >= AbsoluteFloor && value <= 1f)
             {
                 return value;
@@ -139,16 +176,10 @@ namespace Ryujinx.Headless.SDL2
             return 0f;
         }
 
-        /// <summary>
-        /// Called once per render loop iteration, after FIFO processing and presents.
-        /// The render loop thread is the only caller, so no synchronization is needed.
-        /// </summary>
-        /// <param name="fifoBusyTicks">Time the iteration spent processing FIFO commands, in host ticks</param>
-        /// <param name="presented">Number of frames presented during the iteration</param>
         public static void OnIterationEnd(long fifoBusyTicks, int presented)
         {
-            long nowTicks = Stopwatch.GetTimestamp(); // host ticks: iteration and interval bookkeeping
-            long nowMs = Environment.TickCount64;     // milliseconds: cooldowns and logging
+            long nowTicks = Stopwatch.GetTimestamp();
+            long nowMs = Environment.TickCount64;
 
             if (!_announced)
             {
@@ -156,18 +187,29 @@ namespace Ryujinx.Headless.SDL2
                 _enabledCache = Environment.GetEnvironmentVariable("MELIORA_ADAPTIVE") != "0";
                 _enabledCacheMs = nowMs;
 
-                Console.WriteLine($"[Meliora] adaptive: {(_enabledCache ? "on" : "off (MELIORA_ADAPTIVE=0)")}");
+                Console.WriteLine($"[Meliora] adaptive: {(_enabledCache ? $"on (profile={_activeProfileName})" : "off (MELIORA_ADAPTIVE=0)")}");
             }
 
             if (nowMs - _enabledCacheMs >= 5000)
             {
-                // The settings toggle may have changed since; pick it up at the next launch.
                 _enabledCache = Environment.GetEnvironmentVariable("MELIORA_ADAPTIVE") != "0";
                 _enabledCacheMs = nowMs;
             }
 
+            // Always update live frame-time telemetry for PerformanceOverlay even if adaptive scaling is disabled.
+            if (presented > 0 && _lastPresentTicks > 0)
+            {
+                double intervalMs = Math.Min((nowTicks - _lastPresentTicks) / (double)Stopwatch.Frequency * 1000.0, MaxSampleMs);
+                PushLiveTelemetrySample(intervalMs);
+            }
+
             if (!_enabledCache)
             {
+                if (presented > 0)
+                {
+                    _lastPresentTicks = nowTicks;
+                }
+                _lastIterationTicks = nowTicks;
                 return;
             }
 
@@ -178,13 +220,11 @@ namespace Ryujinx.Headless.SDL2
                 _lastIterationTicks = nowTicks;
                 _lastPresentTicks = presented > 0 ? nowTicks : -1;
 
-                Console.WriteLine($"[Meliora] adaptive: start {_startScale:0.00}x, floor {GetFloorScale(_startScale):0.00}x, target {MelioraFramePacing.TargetHz} fps");
+                Console.WriteLine($"[Meliora] adaptive: start {_startScale:0.00}x, floor {GetFloorScale(_startScale):0.00}x, target {MelioraFramePacing.TargetHz} fps, profile={_activeProfileName}");
 
                 return;
             }
 
-            // Warmup: the first seconds are dominated by shader cache loading and JIT,
-            // which would immediately trip the controller. Skip them entirely.
             if (_sessionStartMs < 0)
             {
                 _sessionStartMs = nowMs;
@@ -206,17 +246,13 @@ namespace Ryujinx.Headless.SDL2
             _wallTicks += wallDelta;
             _busyTicks += Math.Clamp(fifoBusyTicks, 0, wallDelta);
 
-            // Present-to-present intervals are the frame times the user actually sees.
             if (presented > 0)
             {
                 long lastPresent = _lastPresentTicks > 0 ? _lastPresentTicks : nowTicks;
 
                 for (int i = 0; i < presented; i++)
                 {
-                    // Extra frames presented back-to-back in one iteration are buffered
-                    // catch-up, not real frame times; only the first gap counts.
                     long intervalTicks = i == 0 ? nowTicks - lastPresent : 0;
-
                     PushInterval(intervalTicks);
                 }
 
@@ -225,56 +261,81 @@ namespace Ryujinx.Headless.SDL2
 
             _lastIterationTicks = nowTicks;
 
-            if (_windowIndex >= WindowSize)
+            if (_windowIndex >= _activeWindowSize)
             {
                 Evaluate(nowMs);
             }
         }
 
+        private static void PushLiveTelemetrySample(double intervalMs)
+        {
+            if (intervalMs <= 0.1)
+            {
+                return;
+            }
+
+            _liveRing[_liveRingWriteIdx] = intervalMs;
+            _liveRingWriteIdx = (_liveRingWriteIdx + 1) % LiveWindowSize;
+            if (_liveRingCount < LiveWindowSize)
+            {
+                _liveRingCount++;
+            }
+
+            _liveSamplesSinceUpdate++;
+            if (_liveSamplesSinceUpdate >= 10 && _liveRingCount >= 8)
+            {
+                _liveSamplesSinceUpdate = 0;
+                int count = _liveRingCount;
+                Span<double> sorted = stackalloc double[count];
+                for (int i = 0; i < count; i++)
+                {
+                    sorted[i] = _liveRing[i];
+                }
+                sorted.Sort();
+
+                float p50 = (float)sorted[count / 2];
+                float p95 = (float)sorted[Math.Min(count - 1, (count * 95) / 100)];
+                double p99 = sorted[Math.Min(count - 1, (count * 99) / 100)];
+                float onePercentLow = p99 > 0.1 ? (float)Math.Clamp(1000.0 / p99, 0.0, 120.0) : 0f;
+
+                Volatile.Write(ref _liveP50Bits, BitConverter.SingleToInt32Bits(p50));
+                Volatile.Write(ref _liveP95Bits, BitConverter.SingleToInt32Bits(p95));
+                Volatile.Write(ref _liveOnePercentLowFpsBits, BitConverter.SingleToInt32Bits(onePercentLow));
+            }
+        }
+
         private static void PushInterval(long intervalTicks)
         {
-            if (_windowIndex >= WindowSize)
+            if (_windowIndex >= _activeWindowSize)
             {
-                // The window is already full: a catch-up burst after a hitch may
-                // present more frames in one iteration than the window holds. The
-                // extra samples are the least meaningful ones, so drop them; the
-                // evaluation below happens on the full window.
                 return;
             }
 
             double intervalMs = intervalTicks / (double)Stopwatch.Frequency * 1000.0;
-
             _intervals[_windowIndex++] = Math.Min(intervalMs, MaxSampleMs);
         }
 
         private static void Evaluate(long nowMs)
         {
+            int count = _activeWindowSize;
             _windowIndex = 0;
             _windowCount++;
 
-            // Copy and sort to get percentiles without touching the live buffer.
-            Span<double> sorted = stackalloc double[WindowSize];
-
-            for (int i = 0; i < WindowSize; i++)
+            Span<double> sorted = stackalloc double[count];
+            for (int i = 0; i < count; i++)
             {
                 sorted[i] = _intervals[i];
             }
 
             sorted.Sort();
 
-            double p95 = sorted[(WindowSize * 95) / 100];
-            double median = sorted[WindowSize / 2];
+            double p95 = sorted[(count * 95) / 100];
+            double median = sorted[count / 2];
             double busyFraction = _wallTicks > 0 ? _busyTicks / (double)_wallTicks : 0.0;
 
             _busyTicks = 0;
             _wallTicks = 0;
 
-            // Budget: the pacing target with a small tolerance. The gate is the median,
-            // not the 95th percentile: single slow frames (shader compiles, allocations)
-            // are not fixable by lowering the resolution. A game that steadily runs
-            // slower than the target while the GPU thread is saturated still steps down;
-            // a game that steadily runs at its own lower rate with a free GPU thread
-            // does not.
             double budgetMs = 1000.0 / MelioraFramePacing.TargetHz * MedianTolerance;
 
             bool slow = median > budgetMs;
@@ -283,18 +344,11 @@ namespace Ryujinx.Headless.SDL2
 
             if (slow && gpuBound)
             {
-                // Three consecutive windows like this are the proof that the current
-                // scale is insufficient: the GPU thread is saturated and even the median
-                // frame is out of budget. Reset the climb streak.
                 _failStreak++;
                 _passStreak = 0;
             }
             else
             {
-                // A slow but CPU-bound window says nothing about the scale, and it must
-                // not pre-charge the down-step counter either: otherwise one later
-                // GPU-bound window would step down immediately instead of after three
-                // consecutive GPU-bound windows.
                 _failStreak = 0;
 
                 if (slow)
@@ -302,15 +356,11 @@ namespace Ryujinx.Headless.SDL2
                     if (busyFraction < GpuIdleForCpuBoundLog && nowMs - _lastCpuBoundLogMs >= 10000)
                     {
                         _lastCpuBoundLogMs = nowMs;
-
                         Console.WriteLine($"[Meliora] adaptive: slow frames but GPU idle (gpuBusy={(int)(busyFraction * 100)}%), not touching scale (CPU-bound?)");
                     }
                 }
                 else if (busyFraction < GpuBusyForUpStep)
                 {
-                    // Count only clean windows with an unloaded GPU thread: a window that
-                    // is at the target rate but keeps the GPU thread busy is not proof
-                    // that the scale can climb, yet it must not reset the streak either.
                     _passStreak++;
                 }
             }
@@ -320,16 +370,13 @@ namespace Ryujinx.Headless.SDL2
 
             if (slow &&
                 gpuBound &&
-                _failStreak >= FailWindowsToStepDown &&
-                nowMs - _lastStepMs >= DownCooldownMs)
+                _failStreak >= _failWindowsToStepDown &&
+                nowMs - _lastStepMs >= _downCooldownMs)
             {
                 if (_scale > floorScale + 0.01f)
                 {
-                    float next = Math.Max(floorScale, _scale * DownStep);
+                    float next = Math.Max(floorScale, _scale * _downStep);
 
-                    // Snap to the floor instead of creating a separate 0.9025x scale
-                    // whose next step to 0.9000x lives only in the third decimal and
-                    // recreates the host textures for a 0.25% linear change.
                     if (next - floorScale < 0.01f)
                     {
                         next = floorScale;
@@ -359,10 +406,6 @@ namespace Ryujinx.Headless.SDL2
 
                 if (available >= 0 && available < UpStepMinAvailableBytes)
                 {
-                    // The load has passed, but the process is still close to the
-                    // memory limit. Climbing now would add texture memory exactly
-                    // when the next allocation is most likely to fail. Stay at the
-                    // current scale and try again when memory recovers.
                     if (periodicLog)
                     {
                         Console.WriteLine($"[Meliora] adaptive: step up blocked, available={available / (1024 * 1024)}MB < {UpStepMinAvailableBytes / (1024 * 1024)}MB, scale={_scale:0.00}x");
@@ -374,7 +417,6 @@ namespace Ryujinx.Headless.SDL2
 
                     if (next > _startScale - 0.01f)
                     {
-                        // Snap home instead of asymptotically creeping towards it.
                         next = _startScale;
                     }
 

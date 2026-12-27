@@ -2620,7 +2620,7 @@
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Моды"
+            "value": "Менеджер модов"
           }
         }
       }
@@ -4152,7 +4152,6 @@
       }
     },
     "Details": {
-      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4186,7 +4185,6 @@
       }
     },
     "Welcome to Switchium!": {
-      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4356,7 +4354,6 @@
       }
     },
     "LayeredFS Conflict Check": {
-      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4713,7 +4710,6 @@
       }
     },
     "Signing & Entitlements Check": {
-      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -4764,7 +4760,6 @@
       }
     },
     "Firmware Compatibility (LibHac 0.19.0)": {
-      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -5104,7 +5099,6 @@
       }
     },
     "extended-virtual-addressing active (extra virtual memory headroom).": {
-      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -5121,7 +5115,6 @@
       }
     },
     "Key slots cover up to 0x1F with complete prod.keys (20.0.0+ keyboard patch included). Firmware 23.5.0 is unverified on device; if verification fails, use a matching 19.0.1 / 20.x Firmware + prod.keys pair.": {
-      "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
@@ -5551,6 +5544,390 @@
           "stringUnit": {
             "state": "translated",
             "value": "Назад в библиотеку"
+          }
+        }
+      }
+    },
+    "get-task-allow missing — JIT unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "get-task-allow missing — JIT unavailable"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "get-task-allow отсутствует — JIT недоступен"
+          }
+        }
+      }
+    },
+    "JIT-less Mode (Interpreter) is active: suitable for homebrew, 2D/indie, and light titles. For heavy 3D games like Zelda (30–60 FPS), use a Development profile with get-task-allow + StikDebug (e.g. free Apple ID via SideStore / AltStore / PlumeImpactor).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JIT-less Mode (Interpreter) is active: suitable for homebrew, 2D/indie, and light titles. For heavy 3D games like Zelda (30–60 FPS), use a Development profile with get-task-allow + StikDebug (e.g. free Apple ID via SideStore / AltStore / PlumeImpactor)."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Активен режим без JIT (Интерпретатор): подходит для homebrew, 2D/инди и лёгких игр. Для тяжёлых 3D-игр класса Zelda (30–60 FPS) нужен Development-профиль с get-task-allow + StikDebug (например, бесплатный Apple ID через SideStore/AltStore/PlumeImpactor)."
+          }
+        }
+      }
+    },
+    "Enable Launcher Background Music": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enable Launcher Background Music"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Фоновая музыка лаунчера"
+          }
+        }
+      }
+    },
+    "Off by default. Launcher music always pauses immediately when Switchium enters the background, App Switcher, or lock screen.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Off by default. Launcher music always pauses immediately when Switchium enters the background, App Switcher, or lock screen."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Выключена по умолчанию. Музыка лаунчера всегда мгновенно останавливается при сворачивании, переходе в App Switcher или блокировке экрана."
+          }
+        }
+      }
+    },
+    "CPU Execution Mode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU Execution Mode"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим исполнения CPU"
+          }
+        }
+      }
+    },
+    "CPU Mode": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CPU Mode"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Режим CPU"
+          }
+        }
+      }
+    },
+    "Auto (Recommended)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Auto (Recommended)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Авто (Рекомендуется)"
+          }
+        }
+      }
+    },
+    "JIT (StikDebug)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JIT (StikDebug)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JIT (StikDebug)"
+          }
+        }
+      }
+    },
+    "JIT-less (Interpreter)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "JIT-less (Interpreter)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Без JIT (Интерпретатор)"
+          }
+        }
+      }
+    },
+    "Interpreter": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interpreter"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Интерпретатор"
+          }
+        }
+      }
+    },
+    "Use Interpreter (No JIT)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Use Interpreter (No JIT)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Запустить в Интерпретаторе (без JIT)"
+          }
+        }
+      }
+    },
+    "Performance Preset (Zelda / Heavy 3D)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Performance Preset (Zelda / Heavy 3D)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пресет производительности (Zelda / 3D)"
+          }
+        }
+      }
+    },
+    "Performance Preset": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Performance Preset"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Пресет производительности"
+          }
+        }
+      }
+    },
+    "Default (Manual Settings)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Default (Manual Settings)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "По умолчанию (ручные настройки)"
+          }
+        }
+      }
+    },
+    "Stable 30 FPS (Cool & Smooth)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stable 30 FPS (Cool & Smooth)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Стабильные 30 FPS (Без перегрева)"
+          }
+        }
+      }
+    },
+    "Max 60 FPS (With FPS Mod)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Max 60 FPS (With FPS Mod)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Максимум 60 FPS (С FPS-модом)"
+          }
+        }
+      }
+    },
+    "Safe Launch (No Mods)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Safe Launch (No Mods)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Безопасный запуск (без модов)"
+          }
+        }
+      }
+    },
+    "Performance Mods (FPS)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Performance Mods (FPS)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Моды производительности (FPS)"
+          }
+        }
+      }
+    },
+    "Performance Mods (FPS) — Setup & Structure": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Performance Mods (FPS) — Setup & Structure"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Моды производительности (FPS) — настройка и структура"
+          }
+        }
+      }
+    },
+    "No path conflicts among enabled mods": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No path conflicts among enabled mods"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Конфликтов файлов среди включённых модов нет"
+          }
+        }
+      }
+    },
+    "Installed Mods (Top = Highest Priority)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Installed Mods (Top = Highest Priority)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Установленные моды (выше = выше приоритет)"
+          }
+        }
+      }
+    },
+    "Move Up (Higher Priority)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Up (Higher Priority)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Поднять выше (выше приоритет)"
+          }
+        }
+      }
+    },
+    "Move Down (Lower Priority)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Move Down (Lower Priority)"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Опустить ниже (ниже приоритет)"
+          }
+        }
+      }
+    },
+    "Tap + to import a mod .zip or folder (exefs / romfs / pchtxt / cheats).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tap + to import a mod .zip or folder (exefs / romfs / pchtxt / cheats)."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нажмите +, чтобы импортировать .zip или папку с модом (exefs / romfs / pchtxt / cheats)."
           }
         }
       }
