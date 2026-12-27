@@ -132,7 +132,16 @@ jobs:
             --logger "console;verbosity=normal"
 
       - name: Install ldid (embeds entitlements into the unsigned build)
-        run: brew install ldid
+        run: |
+          set -euo pipefail
+          ARCH="$(uname -m)"
+          mkdir -p "$HOME/.local/bin"
+          if curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_${ARCH}" -o "$HOME/.local/bin/ldid"; then
+            chmod +x "$HOME/.local/bin/ldid"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          else
+            brew install ldid
+          fi
 
       - name: Build emulator core (.NET NativeAOT, ios-arm64)
         run: |

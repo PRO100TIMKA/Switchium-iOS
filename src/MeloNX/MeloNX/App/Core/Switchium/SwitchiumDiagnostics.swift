@@ -17,6 +17,10 @@ enum SwitchiumCertificateProfileStatus: Equatable {
     case macOSHost
 }
 
+private func switchiumQueryJITEnabled() -> Bool {
+    isJITEnabled()
+}
+
 struct SwitchiumRuntimeSnapshot {
     let timestamp: Date
     let appVersion: String
@@ -82,7 +86,7 @@ struct SwitchiumRuntimeSnapshot {
             deviceModel: UIDevice.modelName,
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
             isMacHost: isMac,
-            isJITEnabled: isJITEnabled(),
+            isJITEnabled: switchiumQueryJITEnabled(),
             isCSDebugged: checkDebugged(),
             hasTXM: ProcessInfo.processInfo.hasTXM,
             hasGetTaskAllow: checkAppEntitlement("get-task-allow"),
