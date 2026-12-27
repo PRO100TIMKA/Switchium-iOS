@@ -120,16 +120,12 @@ namespace Ryujinx.Cpu.Interpreter
             Pstate = (Pstate & 0x0FFF_FFFFu) | flags;
         }
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool FlagN => (Pstate & (1u << 31)) != 0;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool FlagZ => (Pstate & (1u << 30)) != 0;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool FlagC => (Pstate & (1u << 29)) != 0;
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal bool FlagV => (Pstate & (1u << 28)) != 0;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
