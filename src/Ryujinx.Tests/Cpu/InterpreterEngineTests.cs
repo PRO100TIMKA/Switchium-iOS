@@ -244,7 +244,7 @@ namespace Ryujinx.Tests.Cpu
 
             public void Dispose()
             {
-                Memory.Dispose();
+                Memory.DecrementReferenceCount();
                 Backing.Dispose();
             }
         }
@@ -837,52 +837,59 @@ namespace Ryujinx.Tests.Cpu
 
             // Map NRO segments into SoftwarePageTable (pure data memory, ZERO PROT_EXEC!)
             using var backing = new MemoryBlock(1024UL * 1024);
-            using var memory = new MemoryManager(backing, 1UL << 32);
-            Assert.That(memory.Type, Is.EqualTo(MemoryManagerType.SoftwarePageTable));
+            var memory = new MemoryManager(backing, 1UL << 32);
+            try
+            {
+                Assert.That(memory.Type, Is.EqualTo(MemoryManagerType.SoftwarePageTable));
 
-            const ulong nroLoadBase = 0x0800_0000UL;
-            memory.Map(nroLoadBase, 0x0000_0000UL, segSize * 4, MemoryMapFlags.None);
+                const ulong nroLoadBase = 0x0800_0000UL;
+                memory.Map(nroLoadBase, 0x0000_0000UL, segSize * 4, MemoryMapFlags.None);
 
-            byte[] textSeg = new byte[nro.Header.NroSegments[0].Size];
-            byte[] roSeg = new byte[nro.Header.NroSegments[1].Size];
-            byte[] dataSeg = new byte[nro.Header.NroSegments[2].Size];
-            nro.OpenNroSegment(NroSegmentType.Text, false).Read(0, textSeg);
-            nro.OpenNroSegment(NroSegmentType.Ro, false).Read(0, roSeg);
-            nro.OpenNroSegment(NroSegmentType.Data, false).Read(0, dataSeg);
+                byte[] textSeg = new byte[nro.Header.NroSegments[0].Size];
+                byte[] roSeg = new byte[nro.Header.NroSegments[1].Size];
+                byte[] dataSeg = new byte[nro.Header.NroSegments[2].Size];
+                nro.OpenNroSegment(NroSegmentType.Text, false).Read(0, textSeg);
+                nro.OpenNroSegment(NroSegmentType.Ro, false).Read(0, roSeg);
+                nro.OpenNroSegment(NroSegmentType.Data, false).Read(0, dataSeg);
 
-            memory.Write(nroLoadBase + nro.Header.NroSegments[0].FileOffset, textSeg);
-            memory.Write(nroLoadBase + nro.Header.NroSegments[1].FileOffset, roSeg);
-            memory.Write(nroLoadBase + nro.Header.NroSegments[2].FileOffset, dataSeg);
+                memory.Write(nroLoadBase + nro.Header.NroSegments[0].FileOffset, textSeg);
+                memory.Write(nroLoadBase + nro.Header.NroSegments[1].FileOffset, roSeg);
+                memory.Write(nroLoadBase + nro.Header.NroSegments[2].FileOffset, dataSeg);
 
-            string capturedDebugOutput = null;
-            var callbacks = new ExceptionCallbacks(
-                supervisorCallback: (c, addr, imm) =>
-                {
-                    if (imm == 0x27) // svcOutputDebugString
+                string capturedDebugOutput = null;
+                var callbacks = new ExceptionCallbacks(
+                    supervisorCallback: (c, addr, imm) =>
                     {
-                        ulong ptr = c.GetX(0);
-                        int len = (int)c.GetX(1);
-                        byte[] buf = new byte[len];
-                        memory.Read(ptr, buf);
-                        capturedDebugOutput = Encoding.UTF8.GetString(buf);
-                        c.SetX(0, 0); // ResultSuccess
-                    }
-                });
+                        if (imm == 0x27) // svcOutputDebugString
+                        {
+                            ulong ptr = c.GetX(0);
+                            int len = (int)c.GetX(1);
+                            byte[] buf = new byte[len];
+                            memory.Read(ptr, buf);
+                            capturedDebugOutput = Encoding.UTF8.GetString(buf);
+                            c.SetX(0, 0); // ResultSuccess
+                        }
+                    });
 
-            ActiveCpuEngineState.Current = ActiveCpuEngineKind.Interpreter;
-            var engine = new InterpreterEngine(new TickSource(19_200_000));
-            using var cpu = engine.CreateCpuContext(memory, for64Bit: true);
-            using var ctx = cpu.CreateExecutionContext(callbacks);
-            ctx.SetX(30, 0);
-            ctx.SetX(31, nroLoadBase + segSize * 4 - 16);
+                ActiveCpuEngineState.Current = ActiveCpuEngineKind.Interpreter;
+                var engine = new InterpreterEngine(new TickSource(19_200_000));
+                using var cpu = engine.CreateCpuContext(memory, for64Bit: true);
+                using var ctx = cpu.CreateExecutionContext(callbacks);
+                ctx.SetX(30, 0);
+                ctx.SetX(31, nroLoadBase + segSize * 4 - 16);
 
-            cpu.Execute(ctx, nroLoadBase);
+                cpu.Execute(ctx, nroLoadBase);
 
-            ulong expectedChecksum = unchecked(((dataValues[0] + dataValues[1]) ^ dataValues[2]) + dataValues[3]);
-            Assert.That(capturedDebugOutput, Is.EqualTo(expectedMsg), "Homebrew NRO SVC #0x27 debug string mismatch");
-            Assert.That(ctx.GetX(0), Is.EqualTo(expectedChecksum), "Homebrew NRO returned checksum mismatch");
-            Assert.That(memory.Read<ulong>(nroLoadBase + 0x3000UL), Is.EqualTo(expectedChecksum), "Homebrew NRO .bss write mismatch");
-            Assert.That(ActiveCpuEngineState.Current, Is.EqualTo(ActiveCpuEngineKind.Interpreter));
+                ulong expectedChecksum = unchecked(((dataValues[0] + dataValues[1]) ^ dataValues[2]) + dataValues[3]);
+                Assert.That(capturedDebugOutput, Is.EqualTo(expectedMsg), "Homebrew NRO SVC #0x27 debug string mismatch");
+                Assert.That(ctx.GetX(0), Is.EqualTo(expectedChecksum), "Homebrew NRO returned checksum mismatch");
+                Assert.That(memory.Read<ulong>(nroLoadBase + 0x3000UL), Is.EqualTo(expectedChecksum), "Homebrew NRO .bss write mismatch");
+                Assert.That(ActiveCpuEngineState.Current, Is.EqualTo(ActiveCpuEngineKind.Interpreter));
+            }
+            finally
+            {
+                memory.DecrementReferenceCount();
+            }
         }
     }
 }
