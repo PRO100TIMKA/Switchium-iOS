@@ -2402,12 +2402,12 @@ namespace Ryujinx.Cpu.Interpreter
                         outVal = (uBit ? (a >= b) : (sa >= sb)) ? allOnes : 0UL;
                         break;
                     case 0b01000: // SSHL / USHL
-                    case 0b01001: // SRSHL / URSHL
-                    case 0b01010: // SQSHL / UQSHL
-                    case 0b01011: // SQRSHL / UQRSHL
+                    case 0b01001: // SQSHL / UQSHL (bit[11]=1 -> saturating)
+                    case 0b01010: // SRSHL / URSHL (bit[12]=1 -> rounding)
+                    case 0b01011: // SQRSHL / UQRSHL (bits[12:11]=11 -> rounding + saturating)
                     {
-                        bool round = (opcode & 1) != 0;
-                        bool sat = (opcode & 2) != 0;
+                        bool sat = (opcode & 1) != 0;
+                        bool round = (opcode & 2) != 0;
                         sbyte shift = (sbyte)(byte)b;
                         int bits = 8 << size;
 
