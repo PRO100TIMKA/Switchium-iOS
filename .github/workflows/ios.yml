@@ -25,9 +25,9 @@ on:
         required: false
         default: "Switchium"
       runner:
-        description: "GitHub macOS runner"
+        description: "GitHub macOS runner (macos-26-intel starts quickly; macos-26 arm64 may queue)"
         required: false
-        default: "macos-26"
+        default: "macos-26-intel"
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -49,7 +49,7 @@ env:
 jobs:
   build:
     name: Build IPA (iOS arm64 + NativeAOT + MoltenVK)
-    runs-on: ${{ github.event.inputs.runner || 'macos-26' }}
+    runs-on: ${{ github.event.inputs.runner || 'macos-26-intel' }}
     timeout-minutes: 90
 
     steps:
