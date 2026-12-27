@@ -121,6 +121,7 @@ namespace Ryujinx.Headless.SDL2
             catch (Exception e)
             {
                 Console.WriteLine(e.ToString());
+                ActiveCpuEngineState.WriteCrashReport($"Emulation exited with {e.GetType().Name}: {e.Message}", e.ToString());
                 return -1;
             }
 
@@ -1852,6 +1853,16 @@ namespace Ryujinx.Headless.SDL2
                 Logger.Info?.Print(LogClass.Application, $"Increased Memory Limit: {option.MemoryEnt}");
             }
 
+            string logsDir = Path.Combine(AppDataManager.BaseDirPath, "Logs");
+            ActiveCpuEngineState.LogsDirPath = logsDir;
+            ActiveCpuEngineState.CrashLogPath = Path.Combine(logsDir, "last-crash.log");
+            ActiveCpuEngineState.ClearFault();
+            ActiveCpuEngineState.RequestEmulationAbort = _ =>
+            {
+                // Dispatch StopEmulation off the faulting guest thread so Exit() can unwind cleanly.
+                ThreadPool.QueueUserWorkItem(_ => StopEmulation());
+            };
+
             if (Interlocked.Exchange(ref _unhandledExceptionRegistered, 1) == 0)
             {
                 AppDomain.CurrentDomain.UnhandledException += (sender, e) =>
@@ -1864,12 +1875,15 @@ namespace Ryujinx.Headless.SDL2
                         var file = frame?.GetFileName();
                         var line = frame?.GetFileLineNumber();
 
-                        Logger.Error?.Print(LogClass.Application,
-                            $"Unhandled exception: {ex}\nFile: {file}\nLine: {line}");
+                        string detail = $"Unhandled exception: {ex}\nFile: {file}\nLine: {line}";
+                        Logger.Error?.Print(LogClass.Application, detail);
+                        ActiveCpuEngineState.WriteCrashReport($"{ex.GetType().Name}: {ex.Message}", detail);
                     }
                     else
                     {
-                        Logger.Error?.Print(LogClass.Application, $"Unhandled exception: {e.ExceptionObject}");
+                        string detail = $"Unhandled exception: {e.ExceptionObject}";
+                        Logger.Error?.Print(LogClass.Application, detail);
+                        ActiveCpuEngineState.WriteCrashReport("Unhandled native/runtime exception", detail);
                     }
                 };
             }
@@ -2505,6 +2519,7 @@ namespace Ryujinx.Headless.SDL2
             catch (Exception e)
             {
                 Console.WriteLine(e.ToString());
+                ActiveCpuEngineState.WriteCrashReport($"Emulation exited with {e.GetType().Name}: {e.Message}", e.ToString());
                 return -1;
             }
 

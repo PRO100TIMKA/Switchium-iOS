@@ -1,4 +1,5 @@
 using ARMeilleure.Memory;
+using Ryujinx.Memory;
 using System;
 using System.Runtime.CompilerServices;
 
@@ -22,17 +23,29 @@ namespace Ryujinx.Cpu.Interpreter
 
             while (count < MaxBlockInstructions)
             {
-                if ((pc >> 12) != startPage && count > 0)
+                // Never cross a 4 KiB page boundary while decoding a block, and ensure all 4 bytes
+                // of the instruction lie on the mapped page so preloading cannot fault across pages.
+                if (((pc >> 12) != startPage || ((pc + 3UL) >> 12) != startPage) && count > 0)
                 {
                     break;
                 }
 
-                if (!memory.IsMapped(pc))
+                if (!memory.IsMapped(pc) || (((pc + 3UL) >> 12) != (pc >> 12) && !memory.IsMapped(pc + 3UL)))
                 {
                     break;
                 }
 
-                uint raw = memory.Read<uint>(pc);
+                uint raw;
+                try
+                {
+                    raw = memory.Read<uint>(pc);
+                }
+                catch (InvalidMemoryRegionException)
+                {
+                    // Concurrent unmap or unmapped page boundary: stop decoding cleanly.
+                    break;
+                }
+
                 A64OpClass opClass = Classify(raw);
                 bool endsBlock = IsBlockTerminator(raw, opClass);
 

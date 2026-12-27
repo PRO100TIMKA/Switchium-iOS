@@ -1,9 +1,11 @@
 using ARMeilleure.Memory;
 using ARMeilleure.State;
+using Ryujinx.Common.Logging;
 using Ryujinx.Memory;
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Threading;
 
 namespace Ryujinx.Cpu.Interpreter
@@ -51,9 +53,12 @@ namespace Ryujinx.Cpu.Interpreter
                     {
                         branched = ExecuteInstruction(cpu, ctx, mem, insnPc, di.Raw, di.OpClass);
                     }
-                    catch (InvalidMemoryRegionException)
+                    catch (InvalidMemoryRegionException ex)
                     {
                         // MemoryManager.ReadGuest/WriteGuest already invoked InvalidAccessHandler if configured.
+                        string detail = FormatFaultContext("InvalidMemoryRegionException", insnPc, di.Raw, ctx, ex.Message);
+                        Logger.Error?.Print(LogClass.Cpu, detail);
+                        ActiveCpuEngineState.RecordFault(detail);
                         ctx.StopRunning();
                         break;
                     }
@@ -92,8 +97,34 @@ namespace Ryujinx.Cpu.Interpreter
 
         private static bool ExecuteUndefined(InterpreterExecutionContext ctx, ulong pc, uint insn)
         {
+            string detail = FormatFaultContext("UndefinedInstruction", pc, insn, ctx, null);
+            Logger.Error?.Print(LogClass.Cpu, detail);
+            ActiveCpuEngineState.RecordFault(detail);
             ctx.OnUndefined(pc, unchecked((int)insn));
             return false;
+        }
+
+        internal static string FormatFaultContext(
+            string kind,
+            ulong pc,
+            uint insn,
+            InterpreterExecutionContext ctx,
+            string extraMessage)
+        {
+            var sb = new StringBuilder(512);
+            sb.Append($"[InterpreterEngine] {kind} at PC=0x{pc:x16} opcode=0x{insn:x8} engine={ActiveCpuEngineState.Current}");
+            if (!string.IsNullOrEmpty(extraMessage))
+            {
+                sb.Append($" ({extraMessage})");
+            }
+            sb.AppendLine();
+            sb.AppendLine($"  SP=0x{ctx.X[31]:x16} LR(X30)=0x{ctx.X[30]:x16} FP(X29)=0x{ctx.X[29]:x16} PSTATE=0x{ctx.Pstate:x8} FPCR=0x{ctx.Fpcr:x8} FPSR=0x{ctx.Fpsr:x8}");
+            sb.Append($"  X0..X7:");
+            for (int r = 0; r < 8; r++)
+            {
+                sb.Append($" X{r}=0x{ctx.X[r]:x16}");
+            }
+            return sb.ToString();
         }
 
         // =====================================================================
@@ -457,7 +488,7 @@ namespace Ryujinx.Cpu.Interpreter
                 return ExecuteUndefined(ctx, pc, insn);
             }
 
-            // Unconditional branch (register): BR, BLR, RET
+            // Unconditional branch (register): BR, BLR, RET, plus PAC-authenticated RETAA/RETAB/BRAA*/BLRAA* safe fallback
             if ((insn & 0xFE00_0000u) == 0xD600_0000u)
             {
                 uint opc = (insn >> 21) & 0xFu;
@@ -467,14 +498,19 @@ namespace Ryujinx.Cpu.Interpreter
                 switch (opc)
                 {
                     case 0b0000: // BR
+                    case 0b1000: // BRAAZ / BRABZ / BRAA / BRAB (PAC hint pass-through)
                         ctx.Pc = target;
                         return true;
                     case 0b0001: // BLR
+                    case 0b1001: // BLRAAZ / BLRABZ / BLRAA / BLRAB (PAC hint pass-through)
                         ctx.X[30] = pc + 4;
                         ctx.Pc = target;
                         return true;
                     case 0b0010: // RET
                         ctx.Pc = target;
+                        return true;
+                    case 0b1010: // RETAA / RETAB (PAC-authenticated return -> X30)
+                        ctx.Pc = ctx.X[30];
                         return true;
                     default:
                         return ExecuteUndefined(ctx, pc, insn);
@@ -542,11 +578,17 @@ namespace Ryujinx.Cpu.Interpreter
                         0xDA21u => ctx.Fpsr,                         // FPSR (3,3,4,4,1)
                         0xDE82u => (ulong)ctx.TpidrEl0,              // TPIDR_EL0 (3,3,13,0,2)
                         0xDE83u => (ulong)ctx.TpidrroEl0,            // TPIDRRO_EL0 (3,3,13,0,3)
+                        0xDCE8u => ctx.TickSource?.Counter ?? 0UL,   // PMCCNTR_EL0 (3,3,9,13,0)
                         0xDF00u => ctx.TickSource?.Frequency ?? 19_200_000UL, // CNTFRQ_EL0 (3,3,14,0,0)
                         0xDF01u => ctx.TickSource?.Counter ?? 0UL,   // CNTPCT_EL0 (3,3,14,0,1)
                         0xDF02u => ctx.TickSource?.Counter ?? 0UL,   // CNTVCT_EL0 (3,3,14,0,2)
                         0xD801u => 0x8444_C004UL,                    // CTR_EL0 (3,3,0,0,1) — 64B I/D lines
                         0xD807u => 0x0000_0004UL,                    // DCZID_EL0 (3,3,0,0,7) — 64B DC ZVA
+                        0xC000u => 0x411F_D071UL,                    // MIDR_EL1 (Cortex-A57 r1p1, Switch SoC)
+                        0xC005u => 0x8000_0000UL,                    // MPIDR_EL1
+                        // ID_AA64* feature registers (3,0,0,4..7,*) — advertise ARMv8.0 + FP/ASIMD + CRC32 + LSE
+                        0xC020u => 0x0000_0000_0001_0000UL,          // ID_AA64PFR0_EL1 (FP + AdvSIMD)
+                        0xC030u => 0x0000_0000_0011_0000UL,          // ID_AA64ISAR0_EL1 (CRC32 + Atomic/LSE)
                         _ => 0UL,
                     };
                     ctx.WriteRegOrDiscard(rt, val);
@@ -1097,6 +1139,13 @@ namespace Ryujinx.Cpu.Interpreter
                             res = CountLeadingSignBits(src, is64);
                             break;
                         default:
+                            // ARMv8.3 Pointer Authentication (PACIA/PACIB/PACDA/PACDB/AUTIA/AUTIB/AUTDA/AUTDB/XPACI/XPACD):
+                            // Safe identity pass-through when opcode2 == 0b00001 (bits[15:10] = 000000..010011, bit[16]=1).
+                            if (is64 && ((insn >> 16) & 0x1Fu) == 1u)
+                            {
+                                res = ctx.ReadRegOrZero(rd);
+                                break;
+                            }
                             return ExecuteUndefined(ctx, pc, insn);
                     }
                     ctx.WriteRegOrDiscard(rd, res);

@@ -1,5 +1,6 @@
 using ARMeilleure.Memory;
 using ARMeilleure.State;
+using Ryujinx.Common.Logging;
 using System;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -56,6 +57,9 @@ namespace Ryujinx.Cpu.Interpreter
                 return false;
             }
 
+            string detail = A64Executor.FormatFaultContext("UndefinedFpSimdInstruction", pc, insn, ctx, null);
+            Logger.Error?.Print(LogClass.Cpu, detail);
+            ActiveCpuEngineState.RecordFault(detail);
             ctx.OnUndefined(pc, unchecked((int)insn));
             return false;
         }
@@ -878,6 +882,14 @@ namespace Ryujinx.Cpu.Interpreter
                 return TryExecuteSimd2RegMisc(ctx, insn);
             }
 
+            // 8b. Advanced SIMD 3-Same Extra (SQRDMLAH, SQRDMLSH, SDOT, UDOT):
+            // Vector: 0 Q[30] U[29] 01110 size[23:22] 0 Rm[20:16] 1 opcode[14:11] 1 Rn Rd
+            // Scalar: 0 1 U[29] 11110 size[23:22] 0 Rm[20:16] 1 opcode[14:11] 1 Rn Rd
+            if ((insn & 0x9F20_8400u) == 0x0E00_8400u || (insn & 0xDF20_8400u) == 0x5E00_8400u)
+            {
+                return TryExecuteSimd3SameExtra(ctx, insn);
+            }
+
             // 9. Advanced SIMD 3-Same (Vector & Scalar):
             // Vector: 0 Q[30] U[29] 01110 size[23:22] 1 Rm[20:16] opcode[15:11] 1 Rn Rd
             // Scalar: 0 1 U[29] 11110 size[23:22] 1 Rm[20:16] opcode[15:11] 1 Rn Rd
@@ -1327,21 +1339,131 @@ namespace Ryujinx.Cpu.Interpreter
                     return true;
                 }
 
-                case 0b10000: // SHRN / SHRN2 (narrowing shift right, uBit==0)
-                case 0b10001: // RSHRN / RSHRN2
+                case 0b01100: // SQSHLU (U=1, signed-to-unsigned saturating shift left)
                 {
-                    if (isScalar || size >= 3 || uBit) return false;
-                    bool round = opcode == 0b10001;
+                    if (!uBit) return false;
+                    ulong maxU = ElemMask(size);
+                    for (int i = 0; i < lanes; i++)
+                    {
+                        long sv = SignExtendElem(GetElem(vn, i, size), size);
+                        ulong outVal;
+                        if (sv < 0)
+                        {
+                            ctx.Fpsr |= FpsrQc;
+                            outVal = 0UL;
+                        }
+                        else
+                        {
+                            UInt128 shifted = (UInt128)(ulong)sv << shiftLeft;
+                            if (shifted > maxU)
+                            {
+                                ctx.Fpsr |= FpsrQc;
+                                outVal = maxU;
+                            }
+                            else
+                            {
+                                outVal = (ulong)shifted;
+                            }
+                        }
+                        SetElem(ref res, i, size, outVal);
+                    }
+                    ctx.SetV(rd, res);
+                    return true;
+                }
+
+                case 0b01110: // SQSHL (U=0) / UQSHL (U=1) immediate
+                {
+                    ulong maxU = ElemMask(size);
+                    long maxS = (long)(maxU >> 1);
+                    long minS = -maxS - 1;
+                    for (int i = 0; i < lanes; i++)
+                    {
+                        ulong val = GetElem(vn, i, size);
+                        ulong outVal;
+                        if (uBit)
+                        {
+                            UInt128 shifted = (UInt128)val << shiftLeft;
+                            if (shifted > maxU) { ctx.Fpsr |= FpsrQc; outVal = maxU; }
+                            else outVal = (ulong)shifted;
+                        }
+                        else
+                        {
+                            long sv = SignExtendElem(val, size);
+                            Int128 shifted = (Int128)sv << shiftLeft;
+                            if (shifted > maxS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)maxS; }
+                            else if (shifted < minS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)minS; }
+                            else outVal = (ulong)(long)shifted;
+                        }
+                        SetElem(ref res, i, size, outVal);
+                    }
+                    ctx.SetV(rd, res);
+                    return true;
+                }
+
+                case 0b10000: // SHRN/SHRN2 (U=0) / SQSHRUN/SQSHRUN2 (U=1)
+                case 0b10001: // RSHRN/RSHRN2 (U=0) / SQRSHRUN/SQRSHRUN2 (U=1)
+                case 0b10010: // SQSHRN/SQSHRN2 (U=0) / UQSHRN/UQSHRN2 (U=1)
+                case 0b10011: // SQRSHRN/SQRSHRN2 (U=0) / UQRSHRN/UQRSHRN2 (U=1)
+                {
+                    if (size >= 3) return false;
+                    bool round = (opcode & 1) != 0;
+                    bool isSatSignedToUnsigned = (opcode is 0b10000 or 0b10001) && uBit;
+                    bool isSatSameSign = opcode is 0b10010 or 0b10011;
+                    if (isScalar && !isSatSignedToUnsigned && !isSatSameSign) return false;
+
                     int srcSize = size + 1;
-                    int count = 8 >> size;
-                    res = isQ ? vd : V128.Zero;
-                    int dstOffset = isQ ? count : 0;
+                    int count = isScalar ? 1 : (8 >> size);
+                    res = (!isScalar && isQ) ? vd : V128.Zero;
+                    int dstOffset = (!isScalar && isQ) ? count : 0;
+                    ulong maxU = ElemMask(size);
+                    long maxS = (long)(maxU >> 1);
+                    long minS = -maxS - 1;
+
                     for (int i = 0; i < count; i++)
                     {
-                        ulong sv = GetElem(vn, i, srcSize);
-                        ulong shifted = sv >> shiftRight;
-                        if (round && shiftRight > 0) shifted += (sv >> (shiftRight - 1)) & 1UL;
-                        SetElem(ref res, dstOffset + i, size, shifted);
+                        ulong rawSrc = GetElem(vn, i, srcSize);
+                        ulong outVal;
+
+                        if (isSatSignedToUnsigned)
+                        {
+                            long sv = SignExtendElem(rawSrc, srcSize);
+                            Int128 shifted = round
+                                ? (((Int128)sv + ((Int128)1 << (shiftRight - 1))) >> shiftRight)
+                                : ((Int128)sv >> shiftRight);
+                            if (shifted < 0) { ctx.Fpsr |= FpsrQc; outVal = 0UL; }
+                            else if (shifted > (Int128)maxU) { ctx.Fpsr |= FpsrQc; outVal = maxU; }
+                            else outVal = (ulong)shifted;
+                        }
+                        else if (isSatSameSign)
+                        {
+                            if (uBit)
+                            {
+                                UInt128 shifted = round
+                                    ? (((UInt128)rawSrc + ((UInt128)1 << (shiftRight - 1))) >> shiftRight)
+                                    : ((UInt128)rawSrc >> shiftRight);
+                                if (shifted > maxU) { ctx.Fpsr |= FpsrQc; outVal = maxU; }
+                                else outVal = (ulong)shifted;
+                            }
+                            else
+                            {
+                                long sv = SignExtendElem(rawSrc, srcSize);
+                                Int128 shifted = round
+                                    ? (((Int128)sv + ((Int128)1 << (shiftRight - 1))) >> shiftRight)
+                                    : ((Int128)sv >> shiftRight);
+                                if (shifted > maxS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)maxS; }
+                                else if (shifted < minS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)minS; }
+                                else outVal = (ulong)(long)shifted;
+                            }
+                        }
+                        else
+                        {
+                            UInt128 shifted = round
+                                ? (((UInt128)rawSrc + ((UInt128)1 << (shiftRight - 1))) >> shiftRight)
+                                : ((UInt128)rawSrc >> shiftRight);
+                            outVal = (ulong)shifted;
+                        }
+
+                        SetElem(ref res, dstOffset + i, size, outVal);
                     }
                     ctx.SetV(rd, res);
                     return true;
@@ -1641,20 +1763,81 @@ namespace Ryujinx.Cpu.Interpreter
                     ctx.SetV(rd, res);
                     return true;
                 }
-                if (opcode == 0b10010 && !uBit && size < 3) // XTN / XTN2
+                if (opcode == 0b00010 && size < 3) // SADDLP (U=0) / UADDLP (U=1)
+                {
+                    int dstSize = size + 1;
+                    int dstLanes = regBytes >> dstSize;
+                    for (int i = 0; i < dstLanes; i++)
+                    {
+                        ulong a = GetElem(vn, 2 * i, size);
+                        ulong b = GetElem(vn, 2 * i + 1, size);
+                        ulong sum = uBit
+                            ? unchecked(a + b)
+                            : unchecked((ulong)(SignExtendElem(a, size) + SignExtendElem(b, size)));
+                        SetElem(ref res, i, dstSize, sum);
+                    }
+                    ctx.SetV(rd, res);
+                    return true;
+                }
+                if (opcode == 0b00110 && size < 3) // SADALP (U=0) / UADALP (U=1)
+                {
+                    int dstSize = size + 1;
+                    int dstLanes = regBytes >> dstSize;
+                    V128 vdCur = ctx.GetV(rd);
+                    for (int i = 0; i < dstLanes; i++)
+                    {
+                        ulong a = GetElem(vn, 2 * i, size);
+                        ulong b = GetElem(vn, 2 * i + 1, size);
+                        ulong pair = uBit
+                            ? unchecked(a + b)
+                            : unchecked((ulong)(SignExtendElem(a, size) + SignExtendElem(b, size)));
+                        SetElem(ref res, i, dstSize, unchecked(GetElem(vdCur, i, dstSize) + pair));
+                    }
+                    ctx.SetV(rd, res);
+                    return true;
+                }
+                if (opcode == 0b10010 && size < 3) // XTN/XTN2 (U=0) / SQXTUN/SQXTUN2 (U=1)
                 {
                     int srcSize = size + 1;
                     int count = 8 >> size;
                     res = isQ ? ctx.GetV(rd) : V128.Zero;
                     int dstOffset = isQ ? count : 0;
+                    ulong maxU = ElemMask(size);
                     for (int i = 0; i < count; i++)
                     {
-                        SetElem(ref res, dstOffset + i, size, GetElem(vn, i, srcSize));
+                        ulong raw = GetElem(vn, i, srcSize);
+                        ulong outVal;
+                        if (uBit)
+                        {
+                            long sv = SignExtendElem(raw, srcSize);
+                            if (sv < 0) { ctx.Fpsr |= FpsrQc; outVal = 0UL; }
+                            else if ((ulong)sv > maxU) { ctx.Fpsr |= FpsrQc; outVal = maxU; }
+                            else outVal = (ulong)sv;
+                        }
+                        else
+                        {
+                            outVal = raw;
+                        }
+                        SetElem(ref res, dstOffset + i, size, outVal);
                     }
                     ctx.SetV(rd, res);
                     return true;
                 }
-                if (opcode == 0b10110 && uBit && size < 2) // FCVTN / FCVTN2 (double->float / float->half)
+                if (opcode == 0b10011 && uBit && size < 3) // SHLL / SHLL2 (shift left long by esize)
+                {
+                    int dstSize = size + 1;
+                    int count = 8 >> size;
+                    int srcOffset = isQ ? count : 0;
+                    int shift = 8 << size;
+                    for (int i = 0; i < count; i++)
+                    {
+                        ulong sv = GetElem(vn, srcOffset + i, size);
+                        SetElem(ref res, i, dstSize, sv << shift);
+                    }
+                    ctx.SetV(rd, res);
+                    return true;
+                }
+                if (opcode == 0b10110 && size < 2) // FCVTN/FCVTN2 (U=0) / FCVTXN/FCVTXN2 (U=1, size=1)
                 {
                     int count = size == 1 ? 2 : 4;
                     res = isQ ? ctx.GetV(rd) : V128.Zero;
@@ -1663,13 +1846,24 @@ namespace Ryujinx.Cpu.Interpreter
                     {
                         if (size == 1)
                         {
-                            float f = (float)ApplyFzD(ctx, vn.Extract<double>(i));
+                            double dv = ApplyFzD(ctx, vn.Extract<double>(i));
+                            float f = (float)dv;
+                            if (uBit && !double.IsNaN(dv) && !double.IsInfinity(dv) && (double)f != dv)
+                            {
+                                uint fbits = (uint)BitConverter.SingleToInt32Bits(f);
+                                fbits |= 1u; // round-to-odd when inexact
+                                f = BitConverter.UInt32BitsToSingle(fbits);
+                            }
                             res.Insert(dstOffset + i, CanonicalizeF(ctx, f));
                         }
-                        else
+                        else if (!uBit)
                         {
                             Half h = (Half)ApplyFzF(ctx, vn.Extract<float>(i));
                             res.Insert(dstOffset + i, BitConverter.HalfToUInt16Bits(h));
+                        }
+                        else
+                        {
+                            return false;
                         }
                     }
                     ctx.SetV(rd, res);
@@ -1695,6 +1889,117 @@ namespace Ryujinx.Cpu.Interpreter
                     ctx.SetV(rd, res);
                     return true;
                 }
+                if (opcode == 0b11100 && size == 2) // URECPE (U=0) / URSQRTE (U=1) on 32-bit unsigned lanes
+                {
+                    int lanes = regBytes >> 2;
+                    for (int i = 0; i < lanes; i++)
+                    {
+                        uint x = (uint)GetElem(vn, i, 2);
+                        uint est;
+                        if (!uBit) // URECPE
+                        {
+                            est = (x & 0x8000_0000u) == 0
+                                ? 0xFFFF_FFFFu
+                                : (uint)Math.Clamp((ulong)(4294967296.0 * (4294967296.0 / (double)x)), 0UL, 0xFFFF_FFFFUL);
+                        }
+                        else // URSQRTE
+                        {
+                            est = (x & 0xC000_0000u) == 0
+                                ? 0xFFFF_FFFFu
+                                : (uint)Math.Clamp((ulong)(4294967296.0 / Math.Sqrt((double)x / 4294967296.0)), 0UL, 0xFFFF_FFFFUL);
+                        }
+                        SetElem(ref res, i, 2, est);
+                    }
+                    ctx.SetV(rd, res);
+                    return true;
+                }
+            }
+
+            // Scalar/Vector saturating narrow: SQXTUN (0b10010, U=1, scalar), SQXTN/UQXTN (0b10100, vector & scalar)
+            if ((opcode == 0b10010 && isScalar && uBit && size < 3) || (opcode == 0b10100 && size < 3))
+            {
+                int srcSize = size + 1;
+                int count = isScalar ? 1 : (8 >> size);
+                res = (!isScalar && isQ) ? ctx.GetV(rd) : V128.Zero;
+                int dstOffset = (!isScalar && isQ) ? count : 0;
+                ulong maxU = ElemMask(size);
+                long maxS = (long)(maxU >> 1);
+                long minS = -maxS - 1;
+                bool signedToUnsigned = opcode == 0b10010;
+
+                for (int i = 0; i < count; i++)
+                {
+                    ulong raw = GetElem(vn, i, srcSize);
+                    ulong outVal;
+                    if (signedToUnsigned)
+                    {
+                        long sv = SignExtendElem(raw, srcSize);
+                        if (sv < 0) { ctx.Fpsr |= FpsrQc; outVal = 0UL; }
+                        else if ((ulong)sv > maxU) { ctx.Fpsr |= FpsrQc; outVal = maxU; }
+                        else outVal = (ulong)sv;
+                    }
+                    else if (uBit) // UQXTN
+                    {
+                        if (raw > maxU) { ctx.Fpsr |= FpsrQc; outVal = maxU; }
+                        else outVal = raw;
+                    }
+                    else // SQXTN
+                    {
+                        long sv = SignExtendElem(raw, srcSize);
+                        if (sv > maxS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)maxS; }
+                        else if (sv < minS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)minS; }
+                        else outVal = (ulong)sv;
+                    }
+                    SetElem(ref res, dstOffset + i, size, outVal);
+                }
+                ctx.SetV(rd, res);
+                return true;
+            }
+
+            // Vector/Scalar SUQADD (0b00011, U=0) / USQADD (0b00011, U=1) / SQABS (0b00111, U=0) / SQNEG (0b00111, U=1)
+            if (opcode is 0b00011 or 0b00111)
+            {
+                int lanes = isScalar ? 1 : (regBytes >> size);
+                V128 vdCur = ctx.GetV(rd);
+                ulong maxU = ElemMask(size);
+                long maxS = (long)(maxU >> 1);
+                long minS = -maxS - 1;
+                for (int i = 0; i < lanes; i++)
+                {
+                    ulong src = GetElem(vn, i, size);
+                    ulong outVal;
+                    if (opcode == 0b00111) // SQABS / SQNEG
+                    {
+                        long sv = SignExtendElem(src, size);
+                        if (!uBit) // SQABS
+                        {
+                            if (sv == minS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)maxS; }
+                            else outVal = (ulong)(sv < 0 ? -sv : sv);
+                        }
+                        else // SQNEG
+                        {
+                            if (sv == minS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)maxS; }
+                            else outVal = (ulong)(-sv);
+                        }
+                    }
+                    else if (!uBit) // SUQADD: signed dest + unsigned src -> signed sat
+                    {
+                        Int128 sum = (Int128)SignExtendElem(GetElem(vdCur, i, size), size) + (Int128)src;
+                        if (sum > maxS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)maxS; }
+                        else if (sum < minS) { ctx.Fpsr |= FpsrQc; outVal = (ulong)minS; }
+                        else outVal = (ulong)(long)sum;
+                    }
+                    else // USQADD: unsigned dest + signed src -> unsigned sat
+                    {
+                        Int128 sum = (Int128)GetElem(vdCur, i, size) + (Int128)SignExtendElem(src, size);
+                        if (sum > (Int128)maxU) { ctx.Fpsr |= FpsrQc; outVal = maxU; }
+                        else if (sum < 0) { ctx.Fpsr |= FpsrQc; outVal = 0UL; }
+                        else outVal = (ulong)sum;
+                    }
+                    SetElem(ref res, i, size, outVal);
+                }
+                ctx.SetV(rd, res);
+                return true;
             }
 
             // Integer compares against zero & ABS/NEG:
@@ -1949,6 +2254,14 @@ namespace Ryujinx.Cpu.Interpreter
                         {
                             case 0b11000 when !uBit && !szHi: bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, FpMaxNmD(a, b))); break; // FMAXNM
                             case 0b11000 when !uBit && szHi: bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, FpMinNmD(a, b))); break;  // FMINNM
+                            case 0b11000 when uBit && !isScalar: // FMAXNMP (szHi=0) / FMINNMP (szHi=1)
+                            {
+                                int half = lanes / 2;
+                                double p0 = i < half ? ApplyFzD(ctx, vn.Extract<double>(2 * i)) : ApplyFzD(ctx, vm.Extract<double>(2 * (i - half)));
+                                double p1 = i < half ? ApplyFzD(ctx, vn.Extract<double>(2 * i + 1)) : ApplyFzD(ctx, vm.Extract<double>(2 * (i - half) + 1));
+                                bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, szHi ? FpMinNmD(p0, p1) : FpMaxNmD(p0, p1)));
+                                break;
+                            }
                             case 0b11001 when !uBit && !szHi: bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, Math.FusedMultiplyAdd(a, b, d))); break; // FMLA
                             case 0b11001 when !uBit && szHi: bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, Math.FusedMultiplyAdd(-a, b, d))); break; // FMLS
                             case 0b11010 when !uBit && !szHi: bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, a + b)); break; // FADD
@@ -1967,6 +2280,14 @@ namespace Ryujinx.Cpu.Interpreter
                             case 0b11111 when uBit && !szHi: bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, FpDivD(ctx, a, b))); break; // FDIV
                             case 0b11110 when !uBit && !szHi: bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, FpMaxD(a, b))); break; // FMAX
                             case 0b11110 when !uBit && szHi: bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, FpMinD(a, b))); break; // FMIN
+                            case 0b11110 when uBit && !isScalar: // FMAXP (szHi=0) / FMINP (szHi=1)
+                            {
+                                int half = lanes / 2;
+                                double p0 = i < half ? ApplyFzD(ctx, vn.Extract<double>(2 * i)) : ApplyFzD(ctx, vm.Extract<double>(2 * (i - half)));
+                                double p1 = i < half ? ApplyFzD(ctx, vn.Extract<double>(2 * i + 1)) : ApplyFzD(ctx, vm.Extract<double>(2 * (i - half) + 1));
+                                bits = (ulong)BitConverter.DoubleToInt64Bits(CanonicalizeD(ctx, szHi ? FpMinD(p0, p1) : FpMaxD(p0, p1)));
+                                break;
+                            }
                             case 0b11100 when !uBit && !szHi: bits = (a == b) ? ulong.MaxValue : 0UL; break; // FCMEQ
                             case 0b11100 when uBit && !szHi: bits = (a >= b) ? ulong.MaxValue : 0UL; break;  // FCMGE
                             case 0b11100 when uBit && szHi: bits = (a > b) ? ulong.MaxValue : 0UL; break;    // FCMGT
@@ -1988,6 +2309,14 @@ namespace Ryujinx.Cpu.Interpreter
                         {
                             case 0b11000 when !uBit && !szHi: bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, FpMaxNmF(a, b))); break;
                             case 0b11000 when !uBit && szHi: bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, FpMinNmF(a, b))); break;
+                            case 0b11000 when uBit && !isScalar: // FMAXNMP (szHi=0) / FMINNMP (szHi=1)
+                            {
+                                int half = lanes / 2;
+                                float p0 = i < half ? ApplyFzF(ctx, vn.Extract<float>(2 * i)) : ApplyFzF(ctx, vm.Extract<float>(2 * (i - half)));
+                                float p1 = i < half ? ApplyFzF(ctx, vn.Extract<float>(2 * i + 1)) : ApplyFzF(ctx, vm.Extract<float>(2 * (i - half) + 1));
+                                bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, szHi ? FpMinNmF(p0, p1) : FpMaxNmF(p0, p1)));
+                                break;
+                            }
                             case 0b11001 when !uBit && !szHi: bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, MathF.FusedMultiplyAdd(a, b, d))); break;
                             case 0b11001 when !uBit && szHi: bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, MathF.FusedMultiplyAdd(-a, b, d))); break;
                             case 0b11010 when !uBit && !szHi: bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, a + b)); break;
@@ -2006,6 +2335,14 @@ namespace Ryujinx.Cpu.Interpreter
                             case 0b11111 when uBit && !szHi: bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, FpDivF(ctx, a, b))); break;
                             case 0b11110 when !uBit && !szHi: bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, FpMaxF(a, b))); break;
                             case 0b11110 when !uBit && szHi: bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, FpMinF(a, b))); break;
+                            case 0b11110 when uBit && !isScalar: // FMAXP (szHi=0) / FMINP (szHi=1)
+                            {
+                                int half = lanes / 2;
+                                float p0 = i < half ? ApplyFzF(ctx, vn.Extract<float>(2 * i)) : ApplyFzF(ctx, vm.Extract<float>(2 * (i - half)));
+                                float p1 = i < half ? ApplyFzF(ctx, vn.Extract<float>(2 * i + 1)) : ApplyFzF(ctx, vm.Extract<float>(2 * (i - half) + 1));
+                                bits = (uint)BitConverter.SingleToInt32Bits(CanonicalizeF(ctx, szHi ? FpMinF(p0, p1) : FpMaxF(p0, p1)));
+                                break;
+                            }
                             case 0b11100 when !uBit && !szHi: bits = (a == b) ? uint.MaxValue : 0u; break;
                             case 0b11100 when uBit && !szHi: bits = (a >= b) ? uint.MaxValue : 0u; break;
                             case 0b11100 when uBit && szHi: bits = (a > b) ? uint.MaxValue : 0u; break;
@@ -2037,8 +2374,23 @@ namespace Ryujinx.Cpu.Interpreter
 
                 switch (opcode)
                 {
+                    case 0b00000 when !isScalar && size < 3: // SHADD (U=0) / UHADD (U=1)
+                        outVal = uBit
+                            ? (ulong)(((UInt128)a + (UInt128)b) >> 1)
+                            : (ulong)(long)(((Int128)sa + (Int128)sb) >> 1);
+                        break;
                     case 0b00001: // SQADD / UQADD
                         outVal = uBit ? SatAddUnsigned(ctx, a, b, size) : SatAddSigned(ctx, sa, sb, size);
+                        break;
+                    case 0b00010 when !isScalar && size < 3: // SRHADD (U=0) / URHADD (U=1)
+                        outVal = uBit
+                            ? (ulong)(((UInt128)a + (UInt128)b + 1) >> 1)
+                            : (ulong)(long)(((Int128)sa + (Int128)sb + 1) >> 1);
+                        break;
+                    case 0b00100 when !isScalar && size < 3: // SHSUB (U=0) / UHSUB (U=1)
+                        outVal = uBit
+                            ? (ulong)(long)(((Int128)a - (Int128)b) >> 1)
+                            : (ulong)(long)(((Int128)sa - (Int128)sb) >> 1);
                         break;
                     case 0b00101: // SQSUB / UQSUB
                         outVal = uBit ? SatSubUnsigned(ctx, a, b, size) : SatSubSigned(ctx, sa, sb, size);
@@ -2050,38 +2402,130 @@ namespace Ryujinx.Cpu.Interpreter
                         outVal = (uBit ? (a >= b) : (sa >= sb)) ? allOnes : 0UL;
                         break;
                     case 0b01000: // SSHL / USHL
+                    case 0b01001: // SRSHL / URSHL
+                    case 0b01010: // SQSHL / UQSHL
+                    case 0b01011: // SQRSHL / UQRSHL
                     {
+                        bool round = (opcode & 1) != 0;
+                        bool sat = (opcode & 2) != 0;
                         sbyte shift = (sbyte)(byte)b;
                         int bits = 8 << size;
+
                         if (shift >= 0)
                         {
-                            outVal = shift >= bits ? 0UL : (a << shift);
+                            if (!sat)
+                            {
+                                outVal = shift >= bits ? 0UL : (a << shift);
+                            }
+                            else if (uBit)
+                            {
+                                if (a == 0)
+                                {
+                                    outVal = 0UL;
+                                }
+                                else if (shift >= bits)
+                                {
+                                    ctx.Fpsr |= FpsrQc;
+                                    outVal = allOnes;
+                                }
+                                else
+                                {
+                                    UInt128 shifted = (UInt128)a << shift;
+                                    if (shifted > allOnes)
+                                    {
+                                        ctx.Fpsr |= FpsrQc;
+                                        outVal = allOnes;
+                                    }
+                                    else
+                                    {
+                                        outVal = (ulong)shifted;
+                                    }
+                                }
+                            }
+                            else
+                            {
+                                long maxS = (long)(allOnes >> 1);
+                                long minS = -maxS - 1;
+                                if (sa == 0)
+                                {
+                                    outVal = 0UL;
+                                }
+                                else if (shift >= bits)
+                                {
+                                    ctx.Fpsr |= FpsrQc;
+                                    outVal = sa > 0 ? (ulong)maxS : (ulong)minS;
+                                }
+                                else
+                                {
+                                    Int128 shifted = (Int128)sa << shift;
+                                    if (shifted > maxS)
+                                    {
+                                        ctx.Fpsr |= FpsrQc;
+                                        outVal = (ulong)maxS;
+                                    }
+                                    else if (shifted < minS)
+                                    {
+                                        ctx.Fpsr |= FpsrQc;
+                                        outVal = (ulong)minS;
+                                    }
+                                    else
+                                    {
+                                        outVal = (ulong)(long)shifted;
+                                    }
+                                }
+                            }
                         }
                         else
                         {
                             int rsh = -shift;
                             if (uBit)
                             {
-                                outVal = rsh >= bits ? 0UL : (a >> rsh);
+                                if (!round)
+                                {
+                                    outVal = rsh >= bits ? 0UL : (a >> rsh);
+                                }
+                                else if (rsh < bits)
+                                {
+                                    outVal = (ulong)(((UInt128)a + ((UInt128)1 << (rsh - 1))) >> rsh);
+                                }
+                                else if (rsh == bits)
+                                {
+                                    outVal = (a >> (bits - 1)) & 1UL;
+                                }
+                                else
+                                {
+                                    outVal = 0UL;
+                                }
                             }
                             else
                             {
-                                outVal = rsh >= bits ? (ulong)(sa < 0 ? -1L : 0L) : (ulong)(sa >> rsh);
+                                if (!round)
+                                {
+                                    outVal = rsh >= bits ? (ulong)(sa < 0 ? -1L : 0L) : (ulong)(sa >> rsh);
+                                }
+                                else if (rsh < bits)
+                                {
+                                    outVal = (ulong)(long)(((Int128)sa + ((Int128)1 << (rsh - 1))) >> rsh);
+                                }
+                                else
+                                {
+                                    outVal = 0UL;
+                                }
                             }
                         }
                         break;
                     }
-                    case 0b01100: // SMAX / UMAX
+                    case 0b01100 when !isScalar && size < 3: // SMAX / UMAX
                         outVal = uBit ? Math.Max(a, b) : (sa >= sb ? a : b);
                         break;
-                    case 0b01101: // SMIN / UMIN
+                    case 0b01101 when !isScalar && size < 3: // SMIN / UMIN
                         outVal = uBit ? Math.Min(a, b) : (sa <= sb ? a : b);
                         break;
-                    case 0b01110: // SABD / UABD
-                        outVal = uBit ? (a >= b ? a - b : b - a) : (ulong)Math.Abs(sa - sb);
+                    case 0b01110 when !isScalar && size < 3: // SABD / UABD (overflow-safe)
+                        outVal = uBit ? (a >= b ? a - b : b - a) : SignedAbsDiff(sa, sb);
                         break;
-                    case 0b01111: // SABA / UABA
-                        outVal = unchecked(d + (uBit ? (a >= b ? a - b : b - a) : (ulong)Math.Abs(sa - sb)));
+                    case 0b01111 when !isScalar && size < 3: // SABA / UABA (overflow-safe)
+                        outVal = unchecked(d + (uBit ? (a >= b ? a - b : b - a) : SignedAbsDiff(sa, sb)));
                         break;
                     case 0b10000: // ADD (U=0) / SUB (U=1)
                         outVal = uBit ? unchecked(a - b) : unchecked(a + b);
@@ -2089,12 +2533,13 @@ namespace Ryujinx.Cpu.Interpreter
                     case 0b10001: // CMTST (U=0) / CMEQ (U=1)
                         outVal = (uBit ? (a == b) : ((a & b) != 0)) ? allOnes : 0UL;
                         break;
-                    case 0b10010: // MLA (U=0) / MLS (U=1)
+                    case 0b10010 when !isScalar && size < 3: // MLA (U=0) / MLS (U=1)
                         outVal = uBit ? unchecked(d - unchecked(a * b)) : unchecked(d + unchecked(a * b));
                         break;
-                    case 0b10011: // MUL (U=0) / PMUL (U=1, size=0)
+                    case 0b10011 when !isScalar && size < 3: // MUL (U=0) / PMUL (U=1, size=0)
                         if (uBit)
                         {
+                            if (size != 0) return false;
                             byte pa = (byte)a, pb = (byte)b, pr = 0;
                             for (int k = 0; k < 8; k++)
                             {
@@ -2107,6 +2552,26 @@ namespace Ryujinx.Cpu.Interpreter
                             outVal = unchecked(a * b);
                         }
                         break;
+                    case 0b10100 when !isScalar && size < 3: // SMAXP (U=0) / UMAXP (U=1)
+                    {
+                        int half = elemCount / 2;
+                        ulong p0 = i < half ? GetElem(vn, 2 * i, size) : GetElem(vm, 2 * (i - half), size);
+                        ulong p1 = i < half ? GetElem(vn, 2 * i + 1, size) : GetElem(vm, 2 * (i - half) + 1, size);
+                        outVal = uBit
+                            ? Math.Max(p0, p1)
+                            : (SignExtendElem(p0, size) >= SignExtendElem(p1, size) ? p0 : p1);
+                        break;
+                    }
+                    case 0b10101 when !isScalar && size < 3: // SMINP (U=0) / UMINP (U=1) — fixes 0x0ea0ac02!
+                    {
+                        int half = elemCount / 2;
+                        ulong p0 = i < half ? GetElem(vn, 2 * i, size) : GetElem(vm, 2 * (i - half), size);
+                        ulong p1 = i < half ? GetElem(vn, 2 * i + 1, size) : GetElem(vm, 2 * (i - half) + 1, size);
+                        outVal = uBit
+                            ? Math.Min(p0, p1)
+                            : (SignExtendElem(p0, size) <= SignExtendElem(p1, size) ? p0 : p1);
+                        break;
+                    }
                     case 0b10111 when !isScalar && !uBit: // ADDP (pairwise integer)
                     {
                         int half = elemCount / 2;
@@ -2115,18 +2580,17 @@ namespace Ryujinx.Cpu.Interpreter
                         outVal = unchecked(p0 + p1);
                         break;
                     }
-                    case 0b10110 when !uBit: // SQDMULH
-                    case 0b10110 when uBit:  // SQRDMULH
+                    case 0b10110 when size is 1 or 2: // SQDMULH (U=0) / SQRDMULH (U=1)
                     {
                         int bits = 8 << size;
-                        long prod = sa * sb * 2L;
-                        if (uBit) prod += 1L << (bits - 1);
-                        long shifted = prod >> bits;
+                        Int128 prod = (Int128)sa * (Int128)sb * 2;
+                        if (uBit) prod += (Int128)1 << (bits - 1);
+                        Int128 shifted = prod >> bits;
                         long maxV = (1L << (bits - 1)) - 1L;
                         long minV = -(1L << (bits - 1));
                         if (shifted > maxV) { shifted = maxV; ctx.Fpsr |= FpsrQc; }
                         else if (shifted < minV) { shifted = minV; ctx.Fpsr |= FpsrQc; }
-                        outVal = (ulong)shifted;
+                        outVal = (ulong)(long)shifted;
                         break;
                     }
                     default:
@@ -2140,6 +2604,72 @@ namespace Ryujinx.Cpu.Interpreter
             return true;
         }
 
+        private static bool TryExecuteSimd3SameExtra(InterpreterExecutionContext ctx, uint insn)
+        {
+            bool isScalar = ((insn >> 28) & 1u) != 0;
+            bool isQ = !isScalar && (((insn >> 30) & 1u) != 0);
+            bool uBit = ((insn >> 29) & 1u) != 0;
+            int size = (int)((insn >> 22) & 3u);
+            int rm = (int)((insn >> 16) & 0x1Fu);
+            int opcode = (int)((insn >> 11) & 0xFu);
+            int rn = (int)((insn >> 5) & 0x1Fu);
+            int rd = (int)(insn & 0x1Fu);
+
+            V128 vn = ctx.GetV(rn);
+            V128 vm = ctx.GetV(rm);
+            V128 vd = ctx.GetV(rd);
+            V128 res = V128.Zero;
+            int regBytes = isQ ? 16 : 8;
+
+            // SQRDMLAH (opcode=0b0000, U=1) / SQRDMLSH (opcode=0b0001, U=1)
+            if (uBit && (opcode is 0b0000 or 0b0001) && (size is 1 or 2))
+            {
+                bool isSub = opcode == 0b0001;
+                int bits = 8 << size;
+                int lanes = isScalar ? 1 : (regBytes >> size);
+                long maxV = (1L << (bits - 1)) - 1L;
+                long minV = -(1L << (bits - 1));
+
+                for (int i = 0; i < lanes; i++)
+                {
+                    long sa = SignExtendElem(GetElem(vn, i, size), size);
+                    long sb = SignExtendElem(GetElem(vm, i, size), size);
+                    long sd = SignExtendElem(GetElem(vd, i, size), size);
+                    Int128 acc = ((Int128)sd << bits) + (isSub ? (-((Int128)sa * (Int128)sb * 2)) : ((Int128)sa * (Int128)sb * 2));
+                    acc += (Int128)1 << (bits - 1);
+                    Int128 shifted = acc >> bits;
+                    if (shifted > maxV) { shifted = maxV; ctx.Fpsr |= FpsrQc; }
+                    else if (shifted < minV) { shifted = minV; ctx.Fpsr |= FpsrQc; }
+                    SetElem(ref res, i, size, (ulong)(long)shifted);
+                }
+                ctx.SetV(rd, res);
+                return true;
+            }
+
+            // SDOT (opcode=0b0010, U=0, size=2) / UDOT (opcode=0b0010, U=1, size=2)
+            if (!isScalar && opcode == 0b0010 && size == 2)
+            {
+                int lanes = isQ ? 4 : 2;
+                for (int i = 0; i < lanes; i++)
+                {
+                    uint acc = (uint)GetElem(vd, i, 2);
+                    for (int k = 0; k < 4; k++)
+                    {
+                        byte ba = vn.Extract<byte>(4 * i + k);
+                        byte bb = vm.Extract<byte>(4 * i + k);
+                        acc = uBit
+                            ? unchecked(acc + (uint)ba * (uint)bb)
+                            : unchecked(acc + (uint)((sbyte)ba * (sbyte)bb));
+                    }
+                    SetElem(ref res, i, 2, acc);
+                }
+                ctx.SetV(rd, res);
+                return true;
+            }
+
+            return false;
+        }
+
         private static bool TryExecuteSimd3Diff(InterpreterExecutionContext ctx, uint insn)
         {
             bool isQ = ((insn >> 30) & 1u) != 0;
@@ -2151,6 +2681,31 @@ namespace Ryujinx.Cpu.Interpreter
             int rd = (int)(insn & 0x1Fu);
 
             if (size >= 3) return false;
+
+            // Narrowing high-half ops: ADDHN/RADDHN (0b0100), SUBHN/RSUBHN (0b0110)
+            if (opcode is 0b0100 or 0b0110)
+            {
+                int srcSize = size + 1;
+                int lanesNarrow = 8 >> size;
+                int shift = 8 << size;
+                V128 vnN = ctx.GetV(rn);
+                V128 vmN = ctx.GetV(rm);
+                V128 resN = isQ ? ctx.GetV(rd) : V128.Zero;
+                int dstOff = isQ ? lanesNarrow : 0;
+                ulong roundBias = uBit ? (1UL << (shift - 1)) : 0UL;
+                for (int i = 0; i < lanesNarrow; i++)
+                {
+                    ulong a = GetElem(vnN, i, srcSize);
+                    ulong b = GetElem(vmN, i, srcSize);
+                    ulong sum = opcode == 0b0100
+                        ? unchecked(a + b + roundBias)
+                        : unchecked(a - b + roundBias);
+                    SetElem(ref resN, dstOff + i, size, sum >> shift);
+                }
+                ctx.SetV(rd, resN);
+                return true;
+            }
+
             int dstSize = size + 1;
             int lanes = 8 >> size;
             int partOffset = isQ ? lanes : 0;
@@ -2174,10 +2729,52 @@ namespace Ryujinx.Cpu.Interpreter
                     case 0b0001: outVal = unchecked(GetElem(vn, i, dstSize) + bWide); break; // SADDW / UADDW
                     case 0b0010: outVal = unchecked(aWide - bWide); break; // SSUBL / USUBL
                     case 0b0011: outVal = unchecked(GetElem(vn, i, dstSize) - bWide); break; // SSUBW / USUBW
-                    case 0b0111: outVal = uBit ? (aWide >= bWide ? aWide - bWide : bWide - aWide) : (ulong)Math.Abs((long)aWide - (long)bWide); break; // SABDL / UABDL
+                    case 0b0101: // SABAL / UABAL
+                    {
+                        ulong diff = uBit
+                            ? (aWide >= bWide ? aWide - bWide : bWide - aWide)
+                            : SignedAbsDiff((long)aWide, (long)bWide);
+                        outVal = unchecked(GetElem(vd, i, dstSize) + diff);
+                        break;
+                    }
+                    case 0b0111: // SABDL / UABDL (overflow-safe)
+                        outVal = uBit
+                            ? (aWide >= bWide ? aWide - bWide : bWide - aWide)
+                            : SignedAbsDiff((long)aWide, (long)bWide);
+                        break;
                     case 0b1000: outVal = unchecked(GetElem(vd, i, dstSize) + unchecked(aWide * bWide)); break; // SMLAL / UMLAL
+                    case 0b1001 when !uBit && size is 1 or 2: // SQDMLAL
+                    {
+                        Int128 prod = (Int128)(long)aWide * (Int128)(long)bWide * 2;
+                        Int128 acc = (Int128)SignExtendElem(GetElem(vd, i, dstSize), dstSize) + prod;
+                        outVal = SatClampSigned(ctx, acc, dstSize);
+                        break;
+                    }
                     case 0b1010: outVal = unchecked(GetElem(vd, i, dstSize) - unchecked(aWide * bWide)); break; // SMLSL / UMLSL
+                    case 0b1011 when !uBit && size is 1 or 2: // SQDMLSL
+                    {
+                        Int128 prod = (Int128)(long)aWide * (Int128)(long)bWide * 2;
+                        Int128 acc = (Int128)SignExtendElem(GetElem(vd, i, dstSize), dstSize) - prod;
+                        outVal = SatClampSigned(ctx, acc, dstSize);
+                        break;
+                    }
                     case 0b1100: outVal = unchecked(aWide * bWide); break; // SMULL / UMULL
+                    case 0b1101 when !uBit && size is 1 or 2: // SQDMULL
+                    {
+                        Int128 prod = (Int128)(long)aWide * (Int128)(long)bWide * 2;
+                        outVal = SatClampSigned(ctx, prod, dstSize);
+                        break;
+                    }
+                    case 0b1110 when !uBit && size == 0: // PMULL (8-bit -> 16-bit polynomial mul)
+                    {
+                        ushort pa = (byte)aRaw, pb = (byte)bRaw, pr = 0;
+                        for (int k = 0; k < 8; k++)
+                        {
+                            if (((pb >> k) & 1) != 0) pr ^= (ushort)(pa << k);
+                        }
+                        outVal = pr;
+                        break;
+                    }
                     default: return false;
                 }
                 SetElem(ref res, i, dstSize, outVal);
@@ -2247,30 +2844,120 @@ namespace Ryujinx.Cpu.Interpreter
                 return true;
             }
 
-            // Integer indexed: MLA (0), MLS (4), MUL (8)
-            if (!isScalar && (opcode is 0b0000 or 0b0100 or 0b1000) && (size == 1 || size == 2))
+            // Integer indexed: MLA (0), MLS (4), MUL (8), SQDMULH (12, U=0), SQRDMULH (13, U=0), SQRDMLAH (13, U=1), SQRDMLSH (15, U=1)
+            if ((opcode is 0b0000 or 0b0100 or 0b1000 or 0b1100 or 0b1101 or 0b1111) && (size == 1 || size == 2))
             {
+                if (isScalar && opcode is 0b0000 or 0b0100 or 0b1000) return false;
                 int rm = size == 1 ? rmLo : ((mBit << 4) | rmLo);
                 int idx = size == 1 ? ((hBit << 2) | (lBit << 1) | mBit) : ((hBit << 1) | lBit);
-                int lanes = (isQ ? 16 : 8) >> size;
+                int lanes = isScalar ? 1 : ((isQ ? 16 : 8) >> size);
+                int bits = 8 << size;
+                long maxV = (1L << (bits - 1)) - 1L;
+                long minV = -(1L << (bits - 1));
                 V128 vn = ctx.GetV(rn);
                 V128 vm = ctx.GetV(rm);
                 V128 vd = ctx.GetV(rd);
                 V128 res = V128.Zero;
                 ulong b = GetElem(vm, idx, size);
+                long sb = SignExtendElem(b, size);
 
                 for (int i = 0; i < lanes; i++)
                 {
                     ulong a = GetElem(vn, i, size);
                     ulong d = GetElem(vd, i, size);
-                    ulong prod = unchecked(a * b);
-                    ulong r = opcode switch
+                    ulong r;
+                    if (opcode is 0b0000 or 0b0100 or 0b1000)
                     {
-                        0b0000 => unchecked(d + prod),
-                        0b0100 => unchecked(d - prod),
-                        _ => prod,
-                    };
+                        ulong prod = unchecked(a * b);
+                        r = opcode switch
+                        {
+                            0b0000 => unchecked(d + prod),
+                            0b0100 => unchecked(d - prod),
+                            _ => prod,
+                        };
+                    }
+                    else
+                    {
+                        long sa = SignExtendElem(a, size);
+                        long sd = SignExtendElem(d, size);
+                        Int128 val;
+                        if (opcode == 0b1100 && !uBit) // SQDMULH
+                        {
+                            val = ((Int128)sa * (Int128)sb * 2) >> bits;
+                        }
+                        else if (opcode == 0b1101 && !uBit) // SQRDMULH
+                        {
+                            val = (((Int128)sa * (Int128)sb * 2) + ((Int128)1 << (bits - 1))) >> bits;
+                        }
+                        else if (opcode == 0b1101 && uBit) // SQRDMLAH
+                        {
+                            val = (((Int128)sd << bits) + ((Int128)sa * (Int128)sb * 2) + ((Int128)1 << (bits - 1))) >> bits;
+                        }
+                        else if (opcode == 0b1111 && uBit) // SQRDMLSH
+                        {
+                            val = (((Int128)sd << bits) - ((Int128)sa * (Int128)sb * 2) + ((Int128)1 << (bits - 1))) >> bits;
+                        }
+                        else
+                        {
+                            return false;
+                        }
+
+                        if (val > maxV) { val = maxV; ctx.Fpsr |= FpsrQc; }
+                        else if (val < minV) { val = minV; ctx.Fpsr |= FpsrQc; }
+                        r = (ulong)(long)val;
+                    }
                     SetElem(ref res, i, size, r);
+                }
+                ctx.SetV(rd, res);
+                return true;
+            }
+
+            // Integer widening indexed: SMLAL/UMLAL (2), SQDMLAL (3), SMLSL/UMLSL (6), SQDMLSL (7), SMULL/UMULL (10), SQDMULL (11)
+            if ((opcode is 0b0010 or 0b0011 or 0b0110 or 0b0111 or 0b1010 or 0b1011) && (size == 1 || size == 2))
+            {
+                bool isSatDouble = (opcode & 1) != 0;
+                if (isScalar && !isSatDouble) return false;
+                if (isSatDouble && uBit) return false;
+                int dstSize = size + 1;
+                int rm = size == 1 ? rmLo : ((mBit << 4) | rmLo);
+                int idx = size == 1 ? ((hBit << 2) | (lBit << 1) | mBit) : ((hBit << 1) | lBit);
+                int lanes = isScalar ? 1 : (8 >> size);
+                int partOffset = (!isScalar && isQ) ? lanes : 0;
+
+                V128 vn = ctx.GetV(rn);
+                V128 vm = ctx.GetV(rm);
+                V128 vd = ctx.GetV(rd);
+                V128 res = V128.Zero;
+                ulong bRaw = GetElem(vm, idx, size);
+                ulong bWide = uBit ? bRaw : (ulong)SignExtendElem(bRaw, size);
+
+                for (int i = 0; i < lanes; i++)
+                {
+                    ulong aRaw = GetElem(vn, partOffset + i, size);
+                    ulong aWide = uBit ? aRaw : (ulong)SignExtendElem(aRaw, size);
+                    ulong outVal;
+                    if (isSatDouble)
+                    {
+                        Int128 prod = (Int128)(long)aWide * (Int128)(long)bWide * 2;
+                        Int128 acc = opcode switch
+                        {
+                            0b0011 => (Int128)SignExtendElem(GetElem(vd, i, dstSize), dstSize) + prod,
+                            0b0111 => (Int128)SignExtendElem(GetElem(vd, i, dstSize), dstSize) - prod,
+                            _ => prod,
+                        };
+                        outVal = SatClampSigned(ctx, acc, dstSize);
+                    }
+                    else
+                    {
+                        ulong prod = unchecked(aWide * bWide);
+                        outVal = opcode switch
+                        {
+                            0b0010 => unchecked(GetElem(vd, i, dstSize) + prod),
+                            0b0110 => unchecked(GetElem(vd, i, dstSize) - prod),
+                            _ => prod,
+                        };
+                    }
+                    SetElem(ref res, i, dstSize, outVal);
                 }
                 ctx.SetV(rd, res);
                 return true;
@@ -2581,6 +3268,24 @@ namespace Ryujinx.Cpu.Interpreter
             {
                 mem.WriteGuest(addr + 8, val.Extract<ulong>(1));
             }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        internal static ulong SignedAbsDiff(long sa, long sb)
+        {
+            return sa >= sb
+                ? unchecked((ulong)sa - (ulong)sb)
+                : unchecked((ulong)sb - (ulong)sa);
+        }
+
+        private static ulong SatClampSigned(InterpreterExecutionContext ctx, Int128 val, int size)
+        {
+            ulong maxU = ElemMask(size);
+            long maxS = (long)(maxU >> 1);
+            long minS = -maxS - 1;
+            if (val > maxS) { ctx.Fpsr |= FpsrQc; return (ulong)maxS; }
+            if (val < minS) { ctx.Fpsr |= FpsrQc; return (ulong)minS; }
+            return (ulong)(long)val;
         }
 
         private static ulong SatAddUnsigned(InterpreterExecutionContext ctx, ulong a, ulong b, int size)

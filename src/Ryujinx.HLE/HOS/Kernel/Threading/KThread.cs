@@ -1,6 +1,8 @@
 using Ryujinx.Common.Logging;
 using Ryujinx.Common.SystemInterop;
 using Ryujinx.Cpu;
+using Ryujinx.Cpu.Interpreter;
+using Ryujinx.HLE.Exceptions;
 using Ryujinx.HLE.HOS.Kernel.Common;
 using Ryujinx.HLE.HOS.Kernel.Process;
 using Ryujinx.HLE.HOS.Kernel.SupervisorCall;
@@ -1270,7 +1272,15 @@ namespace Ryujinx.HLE.HOS.Kernel.Threading
             }
             else
             {
-                Owner.Context.Execute(Context, _entrypoint);
+                try
+                {
+                    Owner.Context.Execute(Context, _entrypoint);
+                }
+                catch (UndefinedInstructionException ex)
+                {
+                    Logger.Error?.Print(LogClass.Cpu, $"Guest thread aborted due to {ex.Message}");
+                    ActiveCpuEngineState.RequestEmulationAbort?.Invoke(ex.Message);
+                }
             }
 
             Context.Dispose();

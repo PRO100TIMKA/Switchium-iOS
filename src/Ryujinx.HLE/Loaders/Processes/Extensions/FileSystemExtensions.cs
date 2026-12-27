@@ -84,7 +84,7 @@ namespace Ryujinx.HLE.Loaders.Processes.Extensions
 
             // Don't use PTC if ExeFS files have been replaced.
             bool enablePtc = device.System.EnablePtc && !modLoadResult.Modified;
-            if (!enablePtc)
+            if (device.System.EnablePtc && modLoadResult.Modified)
             {
                 Logger.Warning?.Print(LogClass.Ptc, "Detected unsupported ExeFs modifications. PTC disabled.");
             }

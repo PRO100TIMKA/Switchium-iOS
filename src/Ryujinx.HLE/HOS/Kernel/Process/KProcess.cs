@@ -1,6 +1,7 @@
 using Ryujinx.Common;
 using Ryujinx.Common.Logging;
 using Ryujinx.Cpu;
+using Ryujinx.Cpu.Interpreter;
 using Ryujinx.HLE.Exceptions;
 using Ryujinx.HLE.HOS.Kernel.Common;
 using Ryujinx.HLE.HOS.Kernel.Memory;
@@ -1083,8 +1084,25 @@ namespace Ryujinx.HLE.HOS.Kernel.Process
 
         private void UndefinedInstructionHandler(IExecutionContext context, ulong address, int opCode)
         {
-            KernelStatic.GetCurrentThread().PrintGuestStackTrace();
-            KernelStatic.GetCurrentThread()?.PrintGuestRegisterPrintout();
+            KThread currentThread = KernelStatic.GetCurrentThread();
+            string stackTrace = currentThread?.GetGuestStackTrace() ?? string.Empty;
+            string registers = currentThread?.GetGuestRegisterPrintout() ?? string.Empty;
+
+            currentThread?.PrintGuestStackTrace();
+            currentThread?.PrintGuestRegisterPrintout();
+
+            uint rawOpCode = unchecked((uint)opCode);
+            string detail =
+                $"Process: {Name}\n" +
+                $"PC: 0x{address:x16}\n" +
+                $"Opcode: 0x{rawOpCode:x8}\n" +
+                $"CPU Engine: {ActiveCpuEngineState.Current}\n" +
+                (string.IsNullOrWhiteSpace(stackTrace) ? string.Empty : $"\nGuest stack trace:\n{stackTrace}\n") +
+                (string.IsNullOrWhiteSpace(registers) ? string.Empty : $"\nGuest CPU registers:\n{registers}\n");
+
+            ActiveCpuEngineState.WriteCrashReport(
+                $"UndefinedInstructionException at 0x{address:x16} (opcode 0x{rawOpCode:x8})",
+                detail);
 
             throw new UndefinedInstructionException(address, opCode);
         }

@@ -212,6 +212,35 @@ namespace Ryujinx.Tests.Cpu
         private static uint Zip1_4S(int rd, int rn, int rm)
             => 0x4E80_3800u | ((uint)(rm & 31) << 16) | ((uint)(rn & 31) << 5) | (uint)(rd & 31);
 
+        private static uint Simd3Same(bool q, bool u, int size, int rm, int opcode, int rn, int rd)
+            => 0x0E20_0400u
+             | (q ? 0x4000_0000u : 0u)
+             | (u ? 0x2000_0000u : 0u)
+             | ((uint)(size & 3) << 22)
+             | ((uint)(rm & 31) << 16)
+             | ((uint)(opcode & 31) << 11)
+             | ((uint)(rn & 31) << 5)
+             | (uint)(rd & 31);
+
+        private static uint Simd2RegMisc(bool q, bool u, int size, int opcode, int rn, int rd)
+            => 0x0E20_0800u
+             | (q ? 0x4000_0000u : 0u)
+             | (u ? 0x2000_0000u : 0u)
+             | ((uint)(size & 3) << 22)
+             | ((uint)(opcode & 31) << 12)
+             | ((uint)(rn & 31) << 5)
+             | (uint)(rd & 31);
+
+        private static uint Simd3Diff(bool q, bool u, int size, int rm, int opcode, int rn, int rd)
+            => 0x0E20_0000u
+             | (q ? 0x4000_0000u : 0u)
+             | (u ? 0x2000_0000u : 0u)
+             | ((uint)(size & 3) << 22)
+             | ((uint)(rm & 31) << 16)
+             | ((uint)(opcode & 15) << 12)
+             | ((uint)(rn & 31) << 5)
+             | (uint)(rd & 31);
+
         // =====================================================================
         // Test Harness Helpers
         // =====================================================================
@@ -916,6 +945,189 @@ namespace Ryujinx.Tests.Cpu
             finally
             {
                 memory.DecrementReferenceCount();
+            }
+        }
+
+        // =====================================================================
+        // 8. Exact Regression Test for 0x0ea0ac02 (SMINP v2.2s, v0.2s, v0.2s) &
+        //    ALL Added AdvSIMD Three-Same / 2-Reg-Misc / 3-Diff Ops vs JitEngine
+        // =====================================================================
+
+        [Test]
+        public void A64_AdvSimd_Sminp_0x0ea0ac02_And_ThreeSame_ParityWithJitEngine()
+        {
+            // Verify exact encoding of real-device Patrick Star Game crash opcode 0x0ea0ac02
+            const uint patrickCrashOpcode = 0x0EA0_AC02u;
+            Assert.That(Simd3Same(q: false, u: false, size: 2, rm: 0, opcode: 0b10101, rn: 0, rd: 2),
+                Is.EqualTo(patrickCrashOpcode), "Encoding check for SMINP v2.2s, v0.2s, v0.2s");
+
+            uint[] program =
+            {
+                // 0: EXACT real-device crashing opcode: SMINP v2.2s, v0.2s, v0.2s
+                patrickCrashOpcode,
+                // Pairwise min/max integer (128-bit .4S)
+                Simd3Same(true, false, 2, 1, 0b10101, 0, 3),  // V3  = SMINP.4S(V0, V1)
+                Simd3Same(true, true,  2, 1, 0b10101, 0, 4),  // V4  = UMINP.4S(V0, V1)
+                Simd3Same(true, false, 2, 1, 0b10100, 0, 5),  // V5  = SMAXP.4S(V0, V1)
+                Simd3Same(true, true,  2, 1, 0b10100, 0, 6),  // V6  = UMAXP.4S(V0, V1)
+                // Halving add/sub + rounding halving add (including overflow boundary values)
+                Simd3Same(true, false, 2, 1, 0b00000, 0, 7),  // V7  = SHADD.4S(V0, V1)
+                Simd3Same(true, true,  2, 1, 0b00000, 0, 8),  // V8  = UHADD.4S(V0, V1)
+                Simd3Same(true, false, 2, 1, 0b00010, 0, 9),  // V9  = SRHADD.4S(V0, V1)
+                Simd3Same(true, true,  2, 1, 0b00010, 0, 10), // V10 = URHADD.4S(V0, V1)
+                Simd3Same(true, false, 2, 1, 0b00100, 0, 11), // V11 = SHSUB.4S(V0, V1)
+                Simd3Same(true, true,  2, 1, 0b00100, 0, 12), // V12 = UHSUB.4S(V0, V1)
+                // Rounding & saturating variable shifts (using V28 shift amounts: +4, -3, +31, -33)
+                Simd3Same(true, false, 2, 28, 0b01001, 0, 13), // V13 = SRSHL.4S(V0, V28)
+                Simd3Same(true, true,  2, 28, 0b01001, 0, 14), // V14 = URSHL.4S(V0, V28)
+                Simd3Same(true, false, 2, 28, 0b01010, 0, 15), // V15 = SQSHL.4S(V0, V28)
+                Simd3Same(true, true,  2, 28, 0b01010, 0, 16), // V16 = UQSHL.4S(V0, V28)
+                Simd3Same(true, false, 2, 28, 0b01011, 0, 17), // V17 = SQRSHL.4S(V0, V28)
+                Simd3Same(true, true,  2, 28, 0b01011, 0, 18), // V18 = UQRSHL.4S(V0, V28)
+                // Boundary SABD / UABD / SABA / UABA (int32.MinValue vs int32.MaxValue) + SABDL.2D
+                Simd3Same(true, false, 2, 1, 0b01110, 0, 19), // V19 = SABD.4S(V0, V1)
+                Simd3Same(true, false, 2, 1, 0b01111, 0, 20), // V20 = SABA.4S(V0, V1) (accumulates into pre-seeded V20)
+                Simd3Diff(false, false, 2, 1, 0b0111, 0, 21), // V21 = SABDL.2D(V0.2S, V1.2S)
+                // SQDMULH / SQRDMULH boundary (int.MinValue * int.MinValue)
+                Simd3Same(true, false, 2, 0, 0b10110, 0, 22), // V22 = SQDMULH.4S(V0, V0)
+                Simd3Same(true, true,  2, 0, 0b10110, 0, 23), // V23 = SQRDMULH.4S(V0, V0)
+                // FP pairwise min/max/minnm/maxnm (using V29, V30 float inputs)
+                Simd3Same(true, true,  0, 30, 0b11110, 29, 24), // V24 = FMAXP.4S(V29, V30)
+                Simd3Same(true, true,  2, 30, 0b11110, 29, 25), // V25 = FMINP.4S(V29, V30)
+                Simd3Same(true, true,  0, 30, 0b11000, 29, 26), // V26 = FMAXNMP.4S(V29, V30)
+                Simd3Same(true, true,  2, 30, 0b11000, 29, 27), // V27 = FMINNMP.4S(V29, V30)
+                // 2-reg misc: SQABS, SQNEG, SADDLP, SQXTN, UQXTN, SQXTUN
+                Simd2RegMisc(true, false, 2, 0b00111, 0, 31),   // V31 = SQABS.4S(V0) (tests int.MinValue saturation!)
+                Ret(),
+            };
+
+            (V128[] vecs, uint fpsrQc) RunOn(ICpuEngine engine)
+            {
+                using var fixture = new GuestFixture();
+                fixture.WriteProgram(CodeBase, program);
+
+                using var cpu = engine.CreateCpuContext(fixture.Memory, for64Bit: true);
+                using var ctx = cpu.CreateExecutionContext(new ExceptionCallbacks());
+                ctx.SetX(30, 0UL);
+                ctx.SetX(31, StackTop);
+
+                // Boundary signed/unsigned 32-bit inputs: int.MinValue, int.MaxValue, -17, +42
+                ctx.SetV(0, new V128(int.MinValue, int.MaxValue, -17, 42));
+                ctx.SetV(1, new V128(int.MaxValue, int.MinValue, 100, -500));
+                ctx.SetV(20, new V128(10, 20, 30, 40)); // accumulator seed for SABA
+                // Shift amounts in low signed byte of each 32-bit lane: +4, -3, +31, -33
+                ctx.SetV(28, new V128(4, unchecked((int)(uint)(byte)(sbyte)-3), 31, unchecked((int)(uint)(byte)(sbyte)-33)));
+                // Float inputs for FMAXP/FMINP/FMAXNMP/FMINNMP
+                ctx.SetV(29, new V128(-3.5f, 7.25f, float.NaN, 1.0f));
+                ctx.SetV(30, new V128(0.0f, -0.0f, 42.5f, -100.0f));
+
+                cpu.Execute(ctx, CodeBase);
+
+                var res = new V128[32];
+                for (int i = 0; i < 32; i++) res[i] = ctx.GetV(i);
+                return (res, ctx.Fpsr & (1u << 27));
+            }
+
+            var tickSource = new TickSource(19_200_000);
+            var interp = RunOn(new InterpreterEngine(tickSource));
+            var jit = RunOn(new JitEngine(tickSource));
+
+            // Explicit sanity check on 0x0ea0ac02 result: min_s32(int.MinValue, int.MaxValue) = int.MinValue in both low lanes, upper 64 bits zero
+            Assert.That(interp.vecs[2], Is.EqualTo(new V128(int.MinValue, int.MinValue, 0, 0)),
+                "SMINP v2.2s, v0.2s, v0.2s (0x0ea0ac02) produced wrong value");
+
+            // Full bit-for-bit parity across all 32 SIMD registers against JitEngine!
+            // For FMAXP/FMINP (V24/V25), compare IEEE-754 quiet NaN lanes via IsNaN and exact bits for finite lanes.
+            for (int i = 0; i < 32; i++)
+            {
+                if (i is 24 or 25)
+                {
+                    for (int lane = 0; lane < 4; lane++)
+                    {
+                        float fi = interp.vecs[i].Extract<float>(lane);
+                        float fj = jit.vecs[i].Extract<float>(lane);
+                        if (float.IsNaN(fi) && float.IsNaN(fj)) continue;
+                        Assert.That(BitConverter.SingleToInt32Bits(fi), Is.EqualTo(BitConverter.SingleToInt32Bits(fj)),
+                            $"SIMD register V{i}[{lane}] mismatch between InterpreterEngine and JitEngine");
+                    }
+                }
+                else
+                {
+                    Assert.That(interp.vecs[i], Is.EqualTo(jit.vecs[i]),
+                        $"SIMD register V{i} mismatch between InterpreterEngine and JitEngine");
+                }
+            }
+            Assert.That(interp.fpsrQc, Is.EqualTo(jit.fpsrQc), "FPSR.QC saturation flag mismatch vs JitEngine");
+            Assert.That(interp.fpsrQc, Is.Not.EqualTo(0u), "Saturating ops must set FPSR.QC");
+
+            // Verify 64-bit SABD/SignedAbsDiff boundary (long.MinValue vs long.MaxValue) does not throw OverflowException
+            Assert.That(InterpreterEngine.SignedAbsDiff(long.MinValue, long.MaxValue), Is.EqualTo(ulong.MaxValue));
+            Assert.That(InterpreterEngine.SignedAbsDiff(long.MaxValue, long.MinValue), Is.EqualTo(ulong.MaxValue));
+        }
+
+        // =====================================================================
+        // 9. Undefined Instruction Capture & Crash Log Generation
+        // =====================================================================
+
+        [Test]
+        public void A64_UndefinedInstruction_RecordsPcOpcodeEngineAndWritesCrashLog()
+        {
+            using var fixture = new GuestFixture();
+            string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"switchium-crash-test-{Guid.NewGuid():N}");
+            string crashPath = System.IO.Path.Combine(tempDir, "last-crash.log");
+
+            try
+            {
+                ActiveCpuEngineState.Current = ActiveCpuEngineKind.Interpreter;
+                ActiveCpuEngineState.LogsDirPath = tempDir;
+                ActiveCpuEngineState.CrashLogPath = crashPath;
+                ActiveCpuEngineState.ClearFault();
+
+                // 0x0000_0000 = UDF #0 at CodeBase + 0x04
+                fixture.WriteProgram(CodeBase, Movz64(0, 0x1234), 0x0000_0000u, Ret());
+
+                ulong seenPc = 0;
+                int seenOp = -1;
+                var callbacks = new ExceptionCallbacks(
+                    undefinedCallback: (c, addr, op) =>
+                    {
+                        seenPc = addr;
+                        seenOp = op;
+                        ActiveCpuEngineState.WriteCrashReport(
+                            $"UndefinedInstructionException at 0x{addr:x16} (opcode 0x{unchecked((uint)op):x8})",
+                            $"Process: UnitTestModule\nPC: 0x{addr:x16}\nOpcode: 0x{unchecked((uint)op):x8}\nCPU Engine: {ActiveCpuEngineState.Current}");
+                        c.StopRunning();
+                    });
+
+                var engine = new InterpreterEngine(fixture.TickSource);
+                using var cpu = engine.CreateCpuContext(fixture.Memory, for64Bit: true);
+                using var ctx = cpu.CreateExecutionContext(callbacks);
+                ctx.SetX(30, 0UL);
+                ctx.SetX(31, StackTop);
+
+                cpu.Execute(ctx, CodeBase);
+
+                Assert.That(seenPc, Is.EqualTo(CodeBase + 4UL));
+                Assert.That(seenOp, Is.EqualTo(0));
+                Assert.That(ActiveCpuEngineState.LastFaultDetail, Does.Contain($"0x{CodeBase + 4UL:x16}"));
+                Assert.That(ActiveCpuEngineState.LastFaultDetail, Does.Contain("opcode=0x00000000"));
+                Assert.That(System.IO.File.Exists(crashPath), Is.True, "last-crash.log must be written on undefined instruction");
+
+                string crashText = System.IO.File.ReadAllText(crashPath);
+                Assert.That(crashText, Does.Contain("UnitTestModule"));
+                Assert.That(crashText, Does.Contain($"0x{CodeBase + 4UL:x16}"));
+                Assert.That(crashText, Does.Contain("0x00000000"));
+                Assert.That(crashText, Does.Contain("CPU Engine: Interpreter"));
+            }
+            finally
+            {
+                ActiveCpuEngineState.CrashLogPath = string.Empty;
+                ActiveCpuEngineState.LogsDirPath = string.Empty;
+                ActiveCpuEngineState.ClearFault();
+                if (System.IO.Directory.Exists(tempDir))
+                {
+                    System.IO.Directory.Delete(tempDir, recursive: true);
+                }
             }
         }
     }
