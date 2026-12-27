@@ -96,7 +96,9 @@ struct SwitchiumDiagnosticsSheet: View {
             diagRow("Device", snapshot.deviceModel)
             diagRow("OS", snapshot.osVersion)
             diagRow("TXM (iOS 26+ brk #0x69)", snapshot.hasTXM ? "Detected" : "Not detected")
-            diagRow("CPU Mode Setting", UserDefaults.standard.string(forKey: SwitchiumCpuModeSelection.storageKey) ?? "Auto")
+            diagRow("CPU Mode Setting", SwitchiumCpuModePolicy.effectiveSelection(
+                UserDefaults.standard.string(forKey: SwitchiumCpuModeSelection.storageKey)
+            ).rawValue)
             diagRow("CS_DEBUGGED", snapshot.isCSDebugged ? "YES" : "NO")
             diagRow("get-task-allow", snapshot.hasGetTaskAllow ? "Present" : "Missing (JIT-less Interpreter)", highlight: snapshot.hasGetTaskAllow ? .ok : .warning)
             diagRow("increased-memory-limit", snapshot.hasIncreasedMemoryLimit ? "Enabled" : "Missing", highlight: snapshot.hasIncreasedMemoryLimit ? .ok : .error)

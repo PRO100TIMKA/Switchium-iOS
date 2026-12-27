@@ -62,6 +62,15 @@ public struct SwitchiumCpuModeResolution: Equatable, Sendable {
 }
 
 public enum SwitchiumCpuModePolicy {
+    // This iOS build is interpreter-only. Leave previous preferences intact
+    // so using this build does not rewrite the user's settings in other builds.
+    public static let interpreterOnly = true
+
+    public static func effectiveSelection(_ saved: String?) -> SwitchiumCpuModeSelection {
+        if interpreterOnly { return .interpreter }
+        return saved.flatMap(SwitchiumCpuModeSelection.init(rawValue:)) ?? .auto
+    }
+
     /// Resolves which CPU backend should launch a game.
     ///
     /// - `.auto` (default): uses JIT when `get-task-allow` / `dynamic-codesigning`

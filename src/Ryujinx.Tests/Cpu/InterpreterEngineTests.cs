@@ -561,6 +561,155 @@ namespace Ryujinx.Tests.Cpu
         // =====================================================================
 
         [Test]
+        public void A64_BlockCache_EvictionAndPartialInvalidation()
+        {
+            using var fixture = new GuestFixture();
+            using var cpu = new InterpreterCpuContext(fixture.TickSource, fixture.Memory, true);
+            using var ctx = cpu.CreateExecutionContext(new ExceptionCallbacks(
+                undefinedCallback: (_, pc, op) => Assert.Fail($"Unexpected opcode {op:X8} at {pc:X}")));
+
+            // Revisit every block after exceeding the cache's capacity. Two PCs
+            // sharing a set must never execute each other's decoded instructions.
+            const int count = InterpreterCpuContext.MaxCachedBlocks + 257;
+            for (int i = 0; i < count; i++)
+            {
+                fixture.WriteProgram(CodeBase + (ulong)i * 8, Movz64(0, (ushort)i), Ret());
+            }
+            for (int i = 0; i < count; i++)
+            {
+                cpu.Execute(ctx, CodeBase + (ulong)i * 8);
+                if (ctx.GetX(0) != (ulong)i)
+                {
+                    Assert.Fail($"Cache collision at block {i}");
+                }
+            }
+            for (int i = count - 1; i >= 0; i--)
+            {
+                cpu.Execute(ctx, CodeBase + (ulong)i * 8);
+                if (ctx.GetX(0) != (ulong)i)
+                {
+                    Assert.Fail($"Stale block {i}");
+                }
+            }
+
+            const ulong pc = CodeBase + 0x80000;
+            for (int i = 0; i < 63; i++)
+            {
+                fixture.Memory.Write(pc + (ulong)i * 4, 0xD503_201Fu); // NOP
+            }
+            fixture.WriteProgram(pc + 252, Movz64(0, 1), Ret());
+            cpu.Execute(ctx, pc);
+            Assert.That(ctx.GetX(0), Is.EqualTo(1UL));
+
+            fixture.Memory.Write(pc + 252, Movz64(0, 2));
+            cpu.InvalidateCacheRegion(pc + 255, 1);
+            cpu.Execute(ctx, pc);
+            Assert.That(ctx.GetX(0), Is.EqualTo(2UL), "Last byte of a 64-instruction block");
+
+            fixture.Memory.Write(pc + 252, Movz64(0, 3));
+            cpu.InvalidateCacheRegion(ulong.MaxValue - 7, pc + 264);
+            cpu.Execute(ctx, pc);
+            Assert.That(ctx.GetX(0), Is.EqualTo(3UL), "Range wrapping through address zero");
+        }
+
+        [Test]
+        public void A64_Sminp2S_RepeatedSource_ExecutesNextInstruction()
+        {
+            using var fixture = new GuestFixture();
+            fixture.WriteProgram(CodeBase, 0x0EA0_AC02u, AddImm64(1, 1, 1), Ret());
+            using var cpu = new InterpreterEngine(fixture.TickSource).CreateCpuContext(fixture.Memory, true);
+            using var ctx = cpu.CreateExecutionContext(new ExceptionCallbacks(
+                undefinedCallback: (_, pc, op) => Assert.Fail($"Unexpected opcode {op:X8} at {pc:X}")));
+            ctx.SetV(0, new V128(100, -42, -1000, 0));
+            ctx.SetV(2, new V128(ulong.MaxValue, ulong.MaxValue));
+
+            cpu.Execute(ctx, CodeBase);
+
+            Assert.That(ctx.GetV(2), Is.EqualTo(new V128(-42, -42, 0, 0)));
+            Assert.That(ctx.GetX(1), Is.EqualTo(1UL));
+        }
+
+        [Test]
+        public void A64_PairwiseIntegerExtrema_AllShapes_AliasingAndFlags()
+        {
+            using var fixture = new GuestFixture();
+            using var cpu = new InterpreterEngine(fixture.TickSource).CreateCpuContext(fixture.Memory, true);
+            using var ctx = cpu.CreateExecutionContext(new ExceptionCallbacks(
+                undefinedCallback: (_, pc, op) => Assert.Fail($"Unexpected opcode {op:X8} at {pc:X}")));
+            ulong pc = CodeBase;
+            // All 24 legal shapes, including destination aliasing either source.
+            for (int q = 0; q <= 1; q++)
+            for (int size = 0; size <= 2; size++)
+            for (int u = 0; u <= 1; u++)
+            for (int min = 0; min <= 1; min++)
+            for (int rd = 0; rd <= 2; rd++)
+            {
+                uint op = 0x0E21_A400u | (uint)(q << 30 | u << 29 | size << 22 | min << 11 | rd);
+                fixture.WriteProgram(pc, op, Ret());
+                var n = new V128(0x8001_FF7F_0010_FFFEUL, 0xF123_7531_ABCE_1234UL);
+                var m = new V128(0x0002_A911_FF00_5151UL, 0x1F00_11FF_AABB_4444UL);
+                ctx.SetV(0, n);
+                ctx.SetV(1, m);
+                ctx.SetV(2, new V128(ulong.MaxValue, ulong.MaxValue));
+                ctx.Pstate = 0xA000_0000u;
+                ctx.Fpsr = 0x0800_0010u;
+                cpu.Execute(ctx, pc);
+
+                // Independent byte-level reference. Concatenate reductions in source order.
+                int bytes = 1 << size;
+                int width = 8 << q;
+                V128 expected = V128.Zero;
+                for (int dst = 0; dst < width; dst += bytes)
+                {
+                    V128 src = dst < width / 2 ? n : m;
+                    int a = (2 * dst) % width;
+                    int b = a + bytes;
+                    int best = a;
+                    for (int j = bytes - 1; j >= 0; j--)
+                    {
+                        int bias = u == 0 && j == bytes - 1 ? 128 : 0;
+                        int x = src.Extract<byte>(a + j) ^ bias;
+                        int y = src.Extract<byte>(b + j) ^ bias;
+                        if (x != y)
+                        {
+                            best = (min != 0 ? x < y : x > y) ? a : b;
+                            break;
+                        }
+                    }
+                    for (int j = 0; j < bytes; j++)
+                    {
+                        expected.Insert(dst + j, src.Extract<byte>(best + j));
+                    }
+                }
+
+                Assert.That(ctx.GetV(rd), Is.EqualTo(expected), $"opcode {op:X8}");
+                Assert.That(ctx.Pstate, Is.EqualTo(0xA000_0000u));
+                Assert.That(ctx.Fpsr, Is.EqualTo(0x0800_0010u));
+                pc += 8;
+            }
+        }
+
+        [TestCase(0x4EE1_AC02u)] // size=11 is reserved
+        [TestCase(0x5EA1_A402u)] // no scalar SMAXP
+        public void A64_PairwiseIntegerExtrema_RejectReservedShapes(uint opcode)
+        {
+            using var fixture = new GuestFixture();
+            fixture.WriteProgram(CodeBase, opcode, Ret());
+            using var cpu = new InterpreterEngine(fixture.TickSource).CreateCpuContext(fixture.Memory, true);
+            int faults = 0;
+            using var ctx = cpu.CreateExecutionContext(new ExceptionCallbacks(
+                undefinedCallback: (thread, pc, op) =>
+                {
+                    Assert.That(pc, Is.EqualTo(CodeBase));
+                    Assert.That(unchecked((uint)op), Is.EqualTo(opcode));
+                    faults++;
+                    thread.StopRunning();
+                }));
+            cpu.Execute(ctx, CodeBase);
+            Assert.That(faults, Is.EqualTo(1));
+        }
+
+        [Test]
         public void A64_ScalarFp_NeonSimd_And_FpcrFpsr()
         {
             using var fixture = new GuestFixture();

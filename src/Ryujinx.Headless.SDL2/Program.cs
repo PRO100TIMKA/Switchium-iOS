@@ -1722,6 +1722,15 @@ namespace Ryujinx.Headless.SDL2
 
         static void Load(Options option)
         {
+            // The iOS launch policy takes precedence over legacy profiles and extra arguments.
+            if (string.Equals(Environment.GetEnvironmentVariable("SWITCHIUM_CPU_MODE"),
+                              "interpreter", StringComparison.OrdinalIgnoreCase))
+            {
+                option.CpuMode = CpuExecutionMode.Interpreter;
+                option.MemoryManagerMode = MemoryManagerMode.SoftwarePageTable;
+                option.DisablePTC = true;
+            }
+
             _libHacHorizonManager = new LibHacHorizonManager();
             _libHacHorizonManager.InitializeFsServer(_virtualFileSystem);
             _libHacHorizonManager.InitializeArpServer();
@@ -2527,13 +2536,16 @@ namespace Ryujinx.Headless.SDL2
                 _emulationContext.System.State.SetRegion(options.SystemRegion);
                 _emulationContext.EnableDeviceVsync = !options.DisableVSync;
                 _emulationContext.System.State.DockedMode = !options.DisableDockedMode;
-                _emulationContext.System.EnablePtc = !options.DisablePTC;
+                bool interpreter = _emulationContext.Configuration.CpuExecutionMode == CpuExecutionMode.Interpreter;
+                _emulationContext.System.EnablePtc = !interpreter && !options.DisablePTC;
                 _emulationContext.System.FsIntegrityCheckLevel = !options.DisableFsIntegrityChecks ? IntegrityCheckLevel.ErrorOnInvalid : IntegrityCheckLevel.None;
                 _emulationContext.System.GlobalAccessLogMode = options.FsGlobalAccessLogMode;
                 _emulationContext.Configuration.IgnoreMissingServices = options.IgnoreMissingServices;
                 _emulationContext.Configuration.AspectRatio = options.AspectRatio;
                 _emulationContext.Configuration.EnableInternetAccess = options.EnableInternetAccess;
-                _emulationContext.Configuration.MemoryManagerMode = options.MemoryManagerMode;
+                _emulationContext.Configuration.MemoryManagerMode = interpreter
+                    ? MemoryManagerMode.SoftwarePageTable
+                    : options.MemoryManagerMode;
                 _emulationContext.Configuration.MultiplayerLanInterfaceId = options.MultiplayerLanInterfaceId;
             }
         }

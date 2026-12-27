@@ -141,6 +141,13 @@ struct MeloNXApp: View {
 
         EnvironmentVariable(string: "HAS_TXM", value: ProcessInfo.processInfo.hasTXM && !ProcessInfo.processInfo.isiOSAppOnMac ? "1" : "0").set()
 
+        if SwitchiumCpuModePolicy.interpreterOnly {
+            setenv("DUAL_MAPPED_JIT", "0", 1)
+            setenv("SWITCHIUM_CPU_MODE", "interpreter", 1)
+            RyujinxBridge.initialize()
+            return
+        }
+
         RyujinxBridge.initialize()
         
         let canAttachJIT = ProcessInfo.processInfo.isiOSAppOnMac

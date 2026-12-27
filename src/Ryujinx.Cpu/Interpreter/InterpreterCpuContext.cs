@@ -1,6 +1,6 @@
 using ARMeilleure.Memory;
 using System;
-using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Threading;
 
 namespace Ryujinx.Cpu.Interpreter
@@ -89,12 +89,19 @@ namespace Ryujinx.Cpu.Interpreter
         private readonly IMemoryManager _memory;
         private readonly bool _for64Bit;
         private readonly ExclusiveMonitor _exclusiveMonitor = new();
-        private readonly ConcurrentDictionary<ulong, DecodedBlock> _blockCache = new();
+        // Four immutable entries per set. Readers do not acquire a lock, and
+        // a full set replaces one entry instead of flushing the entire cache.
+        private const int Ways = 4;
+        private const int SetCount = MaxCachedBlocks / Ways;
+        private readonly DecodedBlock[] _blocks = new DecodedBlock[MaxCachedBlocks];
+        private readonly byte[] _victims = new byte[SetCount];
+        private readonly object _cacheLock = new();
+        private int _cachedCount;
         private long _cacheInvalidations;
         private bool _disposed;
 
         internal IMemoryManager Memory => _memory;
-        internal int CachedBlockCount => _blockCache.Count;
+        internal int CachedBlockCount => Volatile.Read(ref _cachedCount);
         internal long CacheInvalidationCount => Volatile.Read(ref _cacheInvalidations);
 
         public InterpreterCpuContext(ITickSource tickSource, IMemoryManager memory, bool for64Bit)
@@ -133,51 +140,131 @@ namespace Ryujinx.Cpu.Interpreter
             A64Executor.RunLoop(this, interpContext);
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static int FirstSlot(ulong address)
+        {
+            // Mix higher bits so page-aligned functions need not share one set.
+            ulong word = address >> 2;
+            return (int)((word ^ (word >> 12) ^ (word >> 24)) & (SetCount - 1)) * Ways;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
         internal DecodedBlock GetOrDecodeBlock(ulong address)
         {
-            if (_blockCache.TryGetValue(address, out DecodedBlock cached))
+            int first = FirstSlot(address);
+            for (int i = first; i < first + Ways; i++)
             {
-                return cached;
+                DecodedBlock block = Volatile.Read(ref _blocks[i]);
+                if (block != null && block.StartAddress == address)
+                {
+                    return block;
+                }
             }
 
-            DecodedBlock block = A64Decoder.DecodeBlock(_memory, address);
+            return DecodeAndPublish(address, first);
+        }
 
-            if (_blockCache.Count >= MaxCachedBlocks)
+        private DecodedBlock DecodeAndPublish(ulong address, int first)
+        {
+            while (true)
             {
-                // Bounded eviction for iOS Jetsam headroom: flush data cache and continue cleanly.
-                _blockCache.Clear();
-                Interlocked.Increment(ref _cacheInvalidations);
-            }
+                // Never read guest memory under the cache lock. An unmap or
+                // IC IVAU between fetch and publish requires a fresh decode.
+                long version = Volatile.Read(ref _cacheInvalidations);
+                DecodedBlock decoded = A64Decoder.DecodeBlock(_memory, address);
+                lock (_cacheLock)
+                {
+                    if (_disposed)
+                    {
+                        throw new ObjectDisposedException(nameof(InterpreterCpuContext));
+                    }
 
-            _blockCache[address] = block;
-            return block;
+                    if (version != _cacheInvalidations)
+                    {
+                        continue;
+                    }
+
+                    int slot = -1;
+                    for (int i = first; i < first + Ways; i++)
+                    {
+                        DecodedBlock other = _blocks[i];
+                        if (other != null && other.StartAddress == address)
+                        {
+                            return other;
+                        }
+                        if (other == null && slot == -1)
+                        {
+                            slot = i;
+                        }
+                    }
+
+                    if (slot < 0)
+                    {
+                        int set = first / Ways;
+                        slot = first + _victims[set];
+                        _victims[set] = (byte)((_victims[set] + 1) % Ways);
+                    }
+                    else
+                    {
+                        _cachedCount++;
+                    }
+
+                    Volatile.Write(ref _blocks[slot], decoded);
+                    return decoded;
+                }
+            }
         }
 
         /// <inheritdoc/>
         public void InvalidateCacheRegion(ulong address, ulong size)
         {
-            if (_blockCache.IsEmpty)
+            if (size == 0)
             {
                 return;
             }
 
-            ulong end = unchecked(address + size);
-            bool wraps = end < address;
-
-            foreach (var kvp in _blockCache)
+            lock (_cacheLock)
             {
-                DecodedBlock block = kvp.Value;
-                bool overlaps = wraps
-                    ? (block.EndAddress > address || block.StartAddress < end)
-                    : (block.StartAddress < end && block.EndAddress > address);
-
-                if (overlaps)
+                Interlocked.Increment(ref _cacheInvalidations);
+                if (_cachedCount == 0)
                 {
-                    _blockCache.TryRemove(kvp.Key, out _);
+                    return;
+                }
+
+                // A short write can only touch blocks starting within one
+                // maximum block length before it. Include unaligned ranges.
+                if (size <= 1024)
+                {
+                    const ulong maxLength = A64Decoder.MaxBlockInstructions * 4;
+                    ulong start = unchecked(address - (maxLength - 1));
+                    ulong words = ((start & 3) + maxLength - 1 + size + 3) / 4;
+                    for (ulong i = 0; i < words; i++)
+                    {
+                        int first = FirstSlot(unchecked(start + i * 4));
+                        InvalidateSlots(first, first + Ways, address, size);
+                    }
+                }
+                else
+                {
+                    InvalidateSlots(0, MaxCachedBlocks, address, size);
                 }
             }
+        }
 
-            Interlocked.Increment(ref _cacheInvalidations);
+        private void InvalidateSlots(int first, int end, ulong address, ulong size)
+        {
+            for (int i = first; i < end; i++)
+            {
+                DecodedBlock block = _blocks[i];
+                // Unsigned distance tests work even if either interval wraps.
+                if (block != null &&
+                    (unchecked(block.StartAddress - address) < size ||
+                     unchecked(address - block.StartAddress) < unchecked(block.EndAddress - block.StartAddress)))
+                {
+                    Volatile.Write(ref _blocks[i], null);
+                    _cachedCount--;
+                }
+            }
         }
 
         /// <inheritdoc/>
@@ -194,14 +281,19 @@ namespace Ryujinx.Cpu.Interpreter
 
         public void Dispose()
         {
-            if (_disposed)
+            lock (_cacheLock)
             {
-                return;
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _disposed = true;
+                Array.Clear(_blocks);
+                _cachedCount = 0;
             }
 
-            _disposed = true;
             _memory.UnmapEvent -= UnmapHandler;
-            _blockCache.Clear();
         }
     }
 }

@@ -304,7 +304,10 @@ struct SettingsViewNew: View {
                 .fill(ryujinx.jitenabled ? Color.green : (hasAttach ? Color.orange : SwitchiumTheme.warning(for: colorScheme)))
                 .frame(width: 12, height: 12)
             
-            if ProcessInfo.processInfo.isiOSAppOnMac && !checkAppEntitlement("get-task-allow") {
+            if SwitchiumCpuModePolicy.interpreterOnly {
+                Text("JIT-less Mode (Interpreter)")
+                    .font(.subheadline.weight(.medium))
+            } else if ProcessInfo.processInfo.isiOSAppOnMac && !checkAppEntitlement("get-task-allow") {
                 Text("JIT Enabled (macOS)")
                     .font(.subheadline.weight(.medium))
                     .foregroundColor(ryujinx.jitenabled ? .green : .orange)
@@ -834,7 +837,22 @@ struct SettingsViewNew: View {
         }
     }
     
-    private var cpuConfigCard: some View {
+    @ViewBuilder private var cpuConfigCard: some View {
+        if SwitchiumCpuModePolicy.interpreterOnly {
+            SettingsCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("JIT-less Mode (Interpreter)", systemImage: "cpu")
+                        .font(.headline)
+                    LabeledContent("Memory Manager Mode", value: "SoftwarePageTable")
+                    LabeledContent("PTC", value: "Off")
+                }
+            }
+        } else {
+            configurableCpuCard
+        }
+    }
+
+    private var configurableCpuCard: some View {
         SettingsCard {
             VStack(alignment: .leading, spacing: 16) {
                 Text("CPU Configuration")
@@ -927,8 +945,10 @@ struct SettingsViewNew: View {
                     Divider()
                 }
                 
-                SettingsToggle(isOn: nativeSettingsManager.ignoreJIT.projectedValue, icon: "cpu", label: "Ignore JIT Popup", infoMessage: "Ignores the JIT popup and tries to load the game reguardless.")
-                Divider()
+                if !SwitchiumCpuModePolicy.interpreterOnly {
+                    SettingsToggle(isOn: nativeSettingsManager.ignoreJIT.projectedValue, icon: "cpu", label: "Ignore JIT Popup", infoMessage: "Ignores the JIT popup and tries to load the game reguardless.")
+                    Divider()
+                }
                 
                 SettingsToggle(isOn: nativeSettingsManager.mainThreadWatchdog(true).projectedValue, icon: "clock.badge.exclamationmark", label: "Enables Main Thread Watchdog", infoMessage: "Meant to help troubleshooting.\n\nLeave ON if unsure.")
                 Divider()
@@ -1236,28 +1256,23 @@ struct SettingsViewNew: View {
     private var jitAndMiscCard: some View {
         SettingsCard {
             VStack(spacing: 4) {
-                jitToggleView
-                Divider()
-                
-                // SettingsToggle(isOn: nativeSettingsManager.setting(forKey: "MVK_CONFIG_SYNCHRONOUS_QUEUE_SUBMITS", default: true).projectedValue, icon: "line.diagonal", label: "MVK: Synchronous Queue Submits", infoMessage: "This option may help if Mario Kart 8 is crashing at Grand Prix mode.")
-                // Divider()
-                
-                
-                let model = UIDevice.modelName
-                
-                if !model.contains("Mac") || !ProcessInfo.processInfo.isiOSAppOnMac {
-                    if #available(iOS 19, *) {
-                        SettingsToggle(isOn: .constant(true), icon: "light.strip.2", label: "Dual Mapped JIT", infoMessage: "iOS 26 JIT.")
-                            .disabled(true)
+                if !SwitchiumCpuModePolicy.interpreterOnly {
+                    jitToggleView
+                    Divider()
+                    let model = UIDevice.modelName
+                    if !model.contains("Mac") || !ProcessInfo.processInfo.isiOSAppOnMac {
+                        if #available(iOS 19, *) {
+                            SettingsToggle(isOn: .constant(true), icon: "light.strip.2", label: "Dual Mapped JIT", infoMessage: "iOS 26 JIT.")
+                                .disabled(true)
+                        } else {
+                            SettingsToggle(isOn: nativeSettingsManager.setting(forKey: "DUAL_MAPPED_JIT", default: false).projectedValue, icon: "light.strip.2", label: "Dual Mapped JIT", infoMessage: "iOS 26 / Non-TXM JIT.")
+                                .disabled(ProcessInfo.processInfo.hasTXM)
+                        }
                     } else {
-                        SettingsToggle(isOn: nativeSettingsManager.setting(forKey: "DUAL_MAPPED_JIT", default: false).projectedValue, icon: "light.strip.2", label: "Dual Mapped JIT", infoMessage: "iOS 26 / Non-TXM JIT.")
-                            .disabled(ProcessInfo.processInfo.hasTXM)
+                        SettingsToggle(isOn: nativeSettingsManager.setting(forKey: "DUAL_MAPPED_JIT", default: false).projectedValue, icon: "light.strip.2", label: "Dual Mapped JIT", infoMessage: "iOS 26 JIT")
                     }
-                } else {
-                    SettingsToggle(isOn: nativeSettingsManager.setting(forKey: "DUAL_MAPPED_JIT", default: false).projectedValue, icon: "light.strip.2", label: "Dual Mapped JIT", infoMessage: "iOS 26 JIT")
+                    Divider()
                 }
-                
-                Divider()
                 SettingsToggle(isOn: nativeSettingsManager.checkForUpdate(true).projectedValue, icon: "square.and.arrow.down", label: "Check for Updates", infoMessage: "Check for Updates on Launch")
                 Divider()
                 

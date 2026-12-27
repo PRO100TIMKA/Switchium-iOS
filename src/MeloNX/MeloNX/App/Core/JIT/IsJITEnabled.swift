@@ -11,6 +11,7 @@ import Foundation
 func csops(pid: Int32, ops: Int32, useraddr: UnsafeMutableRawPointer?, usersize: Int32) -> Int32
 
 func isJITEnabled() -> Bool {
+    guard !SwitchiumCpuModePolicy.interpreterOnly else { return false }
 
     if checkAppEntitlement("dynamic-codesigning") {
         return allocateTest()
@@ -22,8 +23,7 @@ func isJITEnabled() -> Bool {
     if checkDebugged() {
         LaunchGameHandler.succeededJIT = RyujinxBridge.initialize_dualmapped()
     } else {
-        // succeededJIT defaults to true; don't let a skipped call leak that
-        // stale value into the hasTXM path below.
+        // A previous probe must not leak into the hasTXM path below.
         LaunchGameHandler.succeededJIT = false
     }
 

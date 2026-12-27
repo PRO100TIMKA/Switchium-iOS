@@ -19,7 +19,7 @@ class LaunchGameHandler: ObservableObject {
     @AppStorage("gametorun") var gametorun: String = ""
     @AppStorage("gametorun-date") var gametorunDate: String = ""
     
-    static var succeededJIT: Bool = true
+    static var succeededJIT: Bool = false
     
     private static let jitEntitlement = "com.apple.developer.kernel.increased-memory-limit"
     
@@ -38,9 +38,9 @@ class LaunchGameHandler: ObservableObject {
     }
 
     var selectedCpuMode: SwitchiumCpuModeSelection {
-        let raw = UserDefaults.standard.string(forKey: SwitchiumCpuModeSelection.storageKey)
-            ?? SwitchiumCpuModeSelection.auto.rawValue
-        return SwitchiumCpuModeSelection(rawValue: raw) ?? .auto
+        SwitchiumCpuModePolicy.effectiveSelection(
+            UserDefaults.standard.string(forKey: SwitchiumCpuModeSelection.storageKey)
+        )
     }
 
     func resolveCpuMode() -> SwitchiumCpuModeResolution {

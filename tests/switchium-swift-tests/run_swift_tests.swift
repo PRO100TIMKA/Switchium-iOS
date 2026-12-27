@@ -366,6 +366,20 @@ enum SwitchiumSwiftTests {
                "canStartLauncherMusic denies playback in background")
 
         // 10. SwitchiumCpuModePolicy tests (Block 2: Feather Distribution JIT-less auto-fallback vs Development JIT)
+        for saved: String? in [nil, "Auto", "Jit", "Interpreter", "unknown"] {
+            let launch = SwitchiumCpuModePolicy.resolve(
+                selection: SwitchiumCpuModePolicy.effectiveSelection(saved),
+                isMacHost: false,
+                hasGetTaskAllow: true,
+                hasDynamicCodesigning: true,
+                isJITActive: true,
+                ignoreJITFlag: true
+            )
+            expect(launch.isInterpreter && !launch.requiresStikDebugAttach && !launch.shouldInitializeDualMappedJIT
+                   && launch.forcedMemoryManagerMode == "SoftwarePageTable" && launch.shouldDisablePTC,
+                   "Interpreter build overrides old preferences, signing and debugger state")
+        }
+
         let featherAuto = SwitchiumCpuModePolicy.resolve(
             selection: .auto,
             isMacHost: false,

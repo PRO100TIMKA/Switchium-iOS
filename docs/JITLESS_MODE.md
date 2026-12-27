@@ -1,5 +1,18 @@
 # Switchium-iOS JIT-less Mode (`InterpreterEngine`)
 
+## Interpreter-only iOS build
+
+The `fix/jitless-sminp` build always runs games with the AArch64 interpreter,
+software page tables and PTC disabled. The app skips executable-memory probes
+and JIT initialization even if another build saved a different CPU preference.
+The general mode descriptions below refer to the normal multi-backend build.
+
+The interpreter implements integer NEON `SMINP`, `SMAXP`, `UMINP` and `UMAXP`
+for 8-, 16- and 32-bit lanes. The regression test executes `0x0EA0AC02`
+followed by an ADD and checks both results. A four-way decoded block cache
+evicts one block at a time and discards decodes that race with invalidation.
+These changes do not guarantee any specific in-game frame rate.
+
 ## Architecture Decision
 
 Switchium-iOS supports two honestly separated CPU execution modes on iOS (AGPL-3.0, `.NET 8 NativeAOT ios-arm64`):

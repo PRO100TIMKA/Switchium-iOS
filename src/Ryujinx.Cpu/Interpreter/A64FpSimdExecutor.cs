@@ -1911,6 +1911,28 @@ namespace Ryujinx.Cpu.Interpreter
             V128 res = V128.Zero;
             int regBytes = isQ ? 16 : 8;
 
+            // SMAXP/UMAXP, SMINP/UMINP. Reduce adjacent pairs from Vn followed
+            // by adjacent pairs from Vm. Both inputs must survive Rd aliasing.
+            if (opcode is 0b10100 or 0b10101)
+            {
+                if (isScalar || size == 3)
+                {
+                    return false;
+                }
+
+                int pairs = regBytes >> (size + 1);
+                bool min = opcode == 0b10101;
+                for (int i = 0; i < pairs; i++)
+                {
+                    SetElem(ref res, i, size, PairExtremum(vn, i * 2, size, uBit, min));
+                    SetElem(ref res, i + pairs, size, PairExtremum(vm, i * 2, size, uBit, min));
+                }
+
+                // res starts at zero, including the unused upper half when Q == 0.
+                ctx.SetV(rd, res);
+                return true;
+            }
+
             // Bitwise vector operations: opcode == 0b00011 (AND, BIC, ORR, ORN, EOR, BSL, BIT, BIF)
             if (!isScalar && opcode == 0b00011)
             {
@@ -2517,6 +2539,15 @@ namespace Ryujinx.Cpu.Interpreter
             2 => 0xFFFF_FFFFUL,
             _ => ulong.MaxValue,
         };
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static ulong PairExtremum(V128 v, int first, int size, bool unsigned, bool min)
+        {
+            ulong a = GetElem(v, first, size);
+            ulong b = GetElem(v, first + 1, size);
+            bool less = unsigned ? a < b : SignExtendElem(a, size) < SignExtendElem(b, size);
+            return less == min ? a : b;
+        }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static long SignExtendElem(ulong v, int size) => size switch
