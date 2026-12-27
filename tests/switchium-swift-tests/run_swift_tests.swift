@@ -275,6 +275,172 @@ enum SwitchiumSwiftTests {
         expect(!sanitized.contains("abcdef1234567890XYZ"), "Sanitizer strips Bearer tokens")
         expect(!sanitized.contains("sampleuser"), "Sanitizer strips Windows & macOS desktop usernames")
 
+        // 9. SwitchiumAudioLifecyclePolicy tests (Block 1: zero background music / audio leaks)
+        expect(SwitchiumAudioLifecyclePolicy.defaultLauncherMusicEnabled == false, "Launcher background music is OFF by default")
+
+        let bgPlayingGame = SwitchiumAudioLifecycleSnapshot(
+            appState: .background,
+            isEmulationRunning: true,
+            isManuallyPaused: false,
+            isLauncherMusicEnabled: true,
+            isLauncherMusicSelected: true
+        )
+        let bgDecision = SwitchiumAudioLifecyclePolicy.onLifecycleTransition(bgPlayingGame)
+        expect(!bgDecision.shouldActivateAudioSession && bgDecision.shouldDeactivateAudioSession, "Background transition deactivates AVAudioSession")
+        expect(bgDecision.shouldStopLauncherMusic && !bgDecision.shouldPlayLauncherMusic, "Background transition stops launcher music")
+        expect(bgDecision.shouldPauseEmulationAudio && !bgDecision.shouldResumeEmulationAudio, "Background transition pauses SDL emulation audio")
+
+        let inactiveSwitcher = SwitchiumAudioLifecycleSnapshot(
+            appState: .inactive,
+            isEmulationRunning: false,
+            isManuallyPaused: false,
+            isLauncherMusicEnabled: true,
+            isLauncherMusicSelected: true
+        )
+        let inactiveDecision = SwitchiumAudioLifecyclePolicy.onLifecycleTransition(inactiveSwitcher)
+        expect(inactiveDecision.shouldStopLauncherMusic && inactiveDecision.shouldDeactivateAudioSession, "App Switcher / lock (.inactive) stops launcher music and deactivates session")
+
+        // Critical regression check: interruptionEnded / routeChange / mediaReset while backgrounded or inactive MUST NEVER reactivate AVAudioSession!
+        let intEndedBg = SwitchiumAudioLifecyclePolicy.onAudioInterruptionEnded(bgPlayingGame)
+        expect(!intEndedBg.shouldActivateAudioSession && !intEndedBg.shouldResumeEmulationAudio && !intEndedBg.shouldPlayLauncherMusic,
+               "interruptionNotification(.ended) in background refuses setActive(true)")
+
+        let intEndedInactive = SwitchiumAudioLifecyclePolicy.onAudioInterruptionEnded(inactiveSwitcher)
+        expect(!intEndedInactive.shouldActivateAudioSession && !intEndedInactive.shouldPlayLauncherMusic,
+               "interruptionNotification(.ended) while inactive refuses setActive(true)")
+
+        let routeBg = SwitchiumAudioLifecyclePolicy.onAudioRouteChange(bgPlayingGame, oldDeviceUnavailable: false)
+        expect(!routeBg.shouldActivateAudioSession && !routeBg.shouldResumeEmulationAudio,
+               "routeChangeNotification in background refuses setActive(true)")
+
+        let mediaResetBg = SwitchiumAudioLifecyclePolicy.onMediaServicesReset(bgPlayingGame)
+        expect(!mediaResetBg.shouldActivateAudioSession && mediaResetBg.shouldStopLauncherMusic && mediaResetBg.shouldPauseEmulationAudio,
+               "mediaServicesWereReset in background refuses setActive(true)")
+
+        // Returning to active: game resumes ONLY when not manually paused; launcher music plays ONLY if enabled & not in game
+        let activeGameRunning = SwitchiumAudioLifecycleSnapshot(
+            appState: .active,
+            isEmulationRunning: true,
+            isManuallyPaused: false,
+            isLauncherMusicEnabled: true,
+            isLauncherMusicSelected: true
+        )
+        let activeGameDec = SwitchiumAudioLifecyclePolicy.onLifecycleTransition(activeGameRunning)
+        expect(activeGameDec.shouldActivateAudioSession && activeGameDec.shouldResumeEmulationAudio && activeGameDec.shouldStopLauncherMusic,
+               "Returning active during unpaused game resumes game audio and keeps launcher music off")
+
+        let activeGameManuallyPaused = SwitchiumAudioLifecycleSnapshot(
+            appState: .active,
+            isEmulationRunning: true,
+            isManuallyPaused: true,
+            isLauncherMusicEnabled: false,
+            isLauncherMusicSelected: false
+        )
+        let manualPauseDec = SwitchiumAudioLifecyclePolicy.onLifecycleTransition(activeGameManuallyPaused)
+        expect(!manualPauseDec.shouldResumeEmulationAudio && manualPauseDec.shouldPauseEmulationAudio,
+               "Returning active during manually paused game keeps game audio paused")
+
+        let activeMenuMusicOff = SwitchiumAudioLifecycleSnapshot(
+            appState: .active,
+            isEmulationRunning: false,
+            isManuallyPaused: false,
+            isLauncherMusicEnabled: false,
+            isLauncherMusicSelected: true
+        )
+        let menuOffDec = SwitchiumAudioLifecyclePolicy.onLifecycleTransition(activeMenuMusicOff)
+        expect(!menuOffDec.shouldPlayLauncherMusic && menuOffDec.shouldStopLauncherMusic,
+               "Active menu with default launcher music OFF does not play music")
+
+        let activeMenuMusicOnUnplug = SwitchiumAudioLifecycleSnapshot(
+            appState: .active,
+            isEmulationRunning: false,
+            isManuallyPaused: false,
+            isLauncherMusicEnabled: true,
+            isLauncherMusicSelected: true
+        )
+        let unplugDec = SwitchiumAudioLifecyclePolicy.onAudioRouteChange(activeMenuMusicOnUnplug, oldDeviceUnavailable: true)
+        expect(unplugDec.shouldStopLauncherMusic && !unplugDec.shouldActivateAudioSession,
+               "AirPods/headphone disconnect in menu stops launcher music cleanly")
+
+        expect(!SwitchiumAudioLifecyclePolicy.canStartLauncherMusic(appState: .background, isEmulationRunning: false, isLauncherMusicEnabled: true),
+               "canStartLauncherMusic denies playback in background")
+
+        // 10. SwitchiumCpuModePolicy tests (Block 2: Feather Distribution JIT-less auto-fallback vs Development JIT)
+        let featherAuto = SwitchiumCpuModePolicy.resolve(
+            selection: .auto,
+            isMacHost: false,
+            hasGetTaskAllow: false,
+            hasDynamicCodesigning: false,
+            isJITActive: false
+        )
+        expect(featherAuto.backend == .interpreter && !featherAuto.requiresStikDebugAttach && !featherAuto.shouldInitializeDualMappedJIT,
+               "Feather Distribution cert (no get-task-allow) + Auto selects InterpreterEngine without JIT init")
+        expect(featherAuto.forcedMemoryManagerMode == "SoftwarePageTable" && featherAuto.shouldDisablePTC && featherAuto.blockedErrorMessage == nil,
+               "Feather Distribution Auto forces SoftwarePageTable, disables PTC, and does not block launch")
+
+        let devActiveJIT = SwitchiumCpuModePolicy.resolve(
+            selection: .auto,
+            isMacHost: false,
+            hasGetTaskAllow: true,
+            hasDynamicCodesigning: false,
+            isJITActive: true
+        )
+        expect(devActiveJIT.backend == .jit && !devActiveJIT.requiresStikDebugAttach && devActiveJIT.shouldInitializeDualMappedJIT,
+               "Development cert with active JIT + Auto selects JIT backend")
+
+        let manualJitOnFeather = SwitchiumCpuModePolicy.resolve(
+            selection: .jit,
+            isMacHost: false,
+            hasGetTaskAllow: false,
+            hasDynamicCodesigning: false,
+            isJITActive: false
+        )
+        expect(manualJitOnFeather.blockedErrorMessage != nil && !manualJitOnFeather.shouldInitializeDualMappedJIT,
+               "Manual JIT on Distribution cert without get-task-allow returns honest error (no fake bypass)")
+
+        let manualInterpWithJit = SwitchiumCpuModePolicy.resolve(
+            selection: .interpreter,
+            isMacHost: false,
+            hasGetTaskAllow: true,
+            hasDynamicCodesigning: false,
+            isJITActive: true
+        )
+        expect(manualInterpWithJit.backend == .interpreter && manualInterpWithJit.forcedMemoryManagerMode == "SoftwarePageTable",
+               "Manual Interpreter overrides active JIT cleanly")
+
+        // 11. FPSModValidator & SwitchiumPerformancePreset tests (Block 3)
+        let fpsValidator = FPSModValidator()
+        let validDynamicFPS = fpsValidator.validate(
+            modName: "DynamicFPS_v1.5.5",
+            rawRelativePaths: ["exefs/1.2.1.pchtxt", "romfs/System/Config.byml", "__MACOSX/._1.2.1.pchtxt"],
+            expectedTitleId: "0100f2c0115b6000"
+        )
+        expect(validDynamicFPS.status == .valid && validDynamicFPS.isFPSModCandidate && validDynamicFPS.pchtxtCount == 1 && validDynamicFPS.romfsFileCount == 1,
+               "FPSModValidator accepts valid DynamicFPS exefs/*.pchtxt + romfs mod")
+
+        let atmosphereMisplaced = fpsValidator.validate(
+            modName: "60FPS_Patch",
+            rawRelativePaths: ["atmosphere/exefs_patches/60fps/DEADBEEF.ips"],
+            expectedTitleId: "0100f2c0115b6000"
+        )
+        expect(atmosphereMisplaced.status == .warning && atmosphereMisplaced.ipsCount == 1 && !atmosphereMisplaced.warnings.isEmpty,
+               "FPSModValidator warns on Atmosphere exefs_patches layout with guidance")
+
+        let wrongTitleMod = fpsValidator.validate(
+            modName: "FPS++",
+            rawRelativePaths: ["atmosphere/contents/01007ef00011e000/exefs/1.6.0.pchtxt"],
+            expectedTitleId: "0100f2c0115b6000"
+        )
+        expect(wrongTitleMod.status == .invalid && !wrongTitleMod.isReadyToLoad && !wrongTitleMod.issues.isEmpty,
+               "FPSModValidator rejects mismatched embedded TitleID")
+
+        let preset30Env = SwitchiumPerformancePreset.stable30.environmentOverrides
+        let preset60Env = SwitchiumPerformancePreset.max60.environmentOverrides
+        expect(preset30Env["MELIORA_TARGET_FPS"] == "30" && preset30Env["MELIORA_FLOOR"] == "0.65" && preset30Env["MELIORA_ADAPTIVE_PROFILE"] == "balanced30",
+               "Stable 30 FPS preset sets 30 FPS pacing + 0.65 floor + balanced30 profile")
+        expect(preset60Env["MELIORA_TARGET_FPS"] == "60" && preset60Env["MELIORA_FLOOR"] == "0.50" && preset60Env["MELIORA_ADAPTIVE_PROFILE"] == "max60",
+               "Max 60 FPS preset sets 60 FPS pacing + 0.50 floor + max60 profile")
+
         print("\nSwitchium Swift test summary: \(passed) passed, \(failed) failed")
         if failed > 0 {
             exit(1)
